@@ -93,6 +93,7 @@ How the numbers work:
   (`"allow_short": true`) the LOWER, since its stop is above it. The size
   checks (`max_order_inr`, `max_fut_notional_inr`) value a short at the
   higher one all the same.
+- **Charges** are the configured broker's (`"broker"` in the config: Zerodha or Dhan).
 - **Costs** are Zerodha's intraday equity charges from `india.py` (brokerage,
   STT, NSE transaction and investor protection charges, SEBI fee, GST,
   stamp duty), the same numbers bharat-budget sized with. The loss at the

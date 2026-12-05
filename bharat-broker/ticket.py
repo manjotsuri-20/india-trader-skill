@@ -57,6 +57,8 @@ import hashlib
 import json
 import math
 import os
+import csv
+import io
 import re
 import sys
 
@@ -211,6 +213,130 @@ def kite_calls(order):
     return calls
 
 
+DHAN_TYPES = {"market": "MARKET", "limit": "LIMIT", "stop": "STOP_LOSS_MARKET", "stop_limit": "STOP_LOSS"}
+DHAN_PLACEHOLDER = "LOOK_UP_IN_SCRIP_MASTER"
+
+
+def broker_of(cfg):
+    """zerodha or dhan, as configured (anything else is refused by live_problem)."""
+    return str(cfg.get("broker", "zerodha")).strip().lower()
+
+
+def is_dhan(cfg):
+    return broker_of(cfg) == "dhan"
+
+
+def rates_of(cfg):
+    """The configured broker's charge table (an unknown broker never goes live: live_problem)."""
+    try:
+        return india.rates_for(cfg.get("broker"))
+    except ValueError:
+        return india.rates_for("zerodha")
+
+
+def broker_label(cfg):
+    return "Dhan" if is_dhan(cfg) else "Zerodha"
+
+
+def dhan_calls(order, security_id=None):
+    """The Dhan MCP trading_agent_tool calls for this order, in order: the REST order
+    body. A bracket is the entry, then ONE opposite stop after the entry fills; the
+    target is not sent (two exit orders could both fill)."""
+    sym = str(order.get("symbol", "")).upper()
+    side = str(order.get("side", "")).upper()
+    typ = str(order.get("type", "market")).lower()
+    fno = str(order.get("exchange") or "").upper() == "NFO" or segment_of(sym) != SEGMENT
+    qty = int(round(_f(order.get("qty")) or 0))
+    sid = str(security_id) if security_id else DHAN_PLACEHOLDER
+    base = {"transactionType": side, "exchangeSegment": "NSE_FNO" if fno else "NSE_EQ", "productType": "INTRADAY",
+            "orderType": DHAN_TYPES.get(typ, typ.upper()), "validity": "DAY", "securityId": sid,
+            "tradingSymbol": sym, "quantity": qty, "price": 0, "triggerPrice": 0, "afterMarketOrder": False}
+    entry = dict(base)
+    if typ in ("limit", "stop_limit") and order.get("limit_price") is not None:
+        entry["price"] = float(order["limit_price"])
+    if typ in ("stop", "stop_limit") and order.get("stop_price") is not None:
+        entry["triggerPrice"] = float(order["stop_price"])
+    calls = [{"when": "now", "tool": "trading_agent_tool", "input": entry}]
+    if is_bracket(order) and order.get("stop_loss_stop_price") is not None:
+        stop = dict(base, transactionType="SELL" if side == "BUY" else "BUY",
+                    orderType="STOP_LOSS_MARKET", triggerPrice=float(order["stop_loss_stop_price"]))
+        if order.get("stop_loss_limit_price") is not None:   # options take no stop-market
+            stop.update(orderType="STOP_LOSS", price=float(order["stop_loss_limit_price"]))
+        calls.append({"when": "after the entry fills", "tool": "trading_agent_tool", "input": stop})
+    return calls
+
+
+def dhan_security_id(csv_text, symbol, exchange):
+    """The securityId of an NSE equity in Dhan's compact scrip master text, or None.
+    Offline. F&O is never resolved here: the ticket says to use search_agent_tool."""
+    if str(exchange or "").upper() != "NSE" or not csv_text:
+        return None
+    want = str(symbol or "").strip().upper()
+    try:
+        for row in csv.DictReader(io.StringIO(csv_text)):
+            if (str(row.get("SEM_EXM_EXCH_ID", "")).strip().upper() == "NSE"
+                    and str(row.get("SEM_SEGMENT", "")).strip().upper() == "E"
+                    and str(row.get("SEM_INSTRUMENT_NAME", "")).strip().upper() == "EQUITY"
+                    and str(row.get("SEM_TRADING_SYMBOL", "")).strip().upper() == want):
+                sid = str(row.get("SEM_SMST_SECURITY_ID", "")).strip()
+                return sid or None
+    except (csv.Error, ValueError):
+        return None
+    return None
+
+
+def scrip_id(order, scrip_path):
+    """The securityId for a Dhan call from the scrip master file, if it exists and has the row."""
+    if not scrip_path or not os.path.exists(scrip_path):
+        return None
+    try:
+        with open(scrip_path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return dhan_security_id(text, order.get("symbol"), order.get("exchange") or "NSE")
+
+
+def dhan_lookup_lines(order, security_id, indent="  "):
+    """The look-up step printed before the Dhan call while the securityId is a placeholder."""
+    if security_id:
+        return []
+    sym = str(order.get("symbol", "")).upper()
+    if segment_of(sym) == SEGMENT and str(order.get("exchange") or "NSE").upper() != "NFO":
+        check = "the result's trading symbol must equal %s exactly" % sym
+    else:
+        check = ("the result must be Dhan's own name for %s: verify its expiry, strike and right (CE, PE or "
+                 "future) all match the ticket" % sym)
+    return [indent + "Step 1: the securityId is not known offline. Look it up with Dhan's search_agent_tool for "
+            + sym + ";",
+            indent + check + "; do not place the order if the trading symbol differs.",
+            indent + "Put the id it returns in place of %s in the call(s) below." % DHAN_PLACEHOLDER,
+            indent + "Step 2:"]
+
+
+def _hm(text):
+    try:
+        h, m = [int(x) for x in str(text).split(":")]
+        return datetime.time(h, m)
+    except (ValueError, TypeError):
+        return None
+
+
+def square_off_problem(order, cfg, rv=None):
+    """NOT READY text when a live Dhan entry's flat_by is not before Dhan's auto square-off, else None."""
+    if not is_dhan(cfg) or kind_of(order, rv) != "entry":
+        return None
+    flat_by = (order.get("plan") or {}).get("flat_by") or cfg.get("flat_by") or "15:15"
+    seg = segment_of(order.get("symbol"))
+    fno = seg != SEGMENT or str(order.get("exchange") or "").upper() == "NFO"
+    limit = india.square_off_for("dhan", "fut" if fno else "eq_intraday")
+    t = _hm(flat_by)
+    if t is None or t < limit:
+        return None
+    return "flat_by %s is not before Dhan's %s %s auto square-off" % (flat_by, limit.strftime("%H:%M"),
+                                                                       "F&O" if fno else "equity")
+
+
 def _money(v):
     return india.inr(v)
 
@@ -225,7 +351,7 @@ def is_bracket(order):
     return oc == "bracket" or (not oc and legs)
 
 
-def max_loss(order):
+def max_loss(order, rates=None):
     """(rupees, stop) lost if the stop fills exactly at the stop, costs included, or (None, stop)."""
     stop = _f(order.get("stop_loss_stop_price")) or _f((order.get("plan") or {}).get("stop"))
     q = _f(order.get("qty"))
@@ -234,18 +360,19 @@ def max_loss(order):
     plan = order.get("plan") or {}
     if str(order.get("type", "market")) == "limit" and _f(order.get("limit_price")):
         entry = _f(order["limit_price"])
-    elif _f(plan.get("max_loss")) is not None:
+    elif _f(plan.get("max_loss")) is not None and (rates is None or rates is india.RATES
+                                                    or not _f(plan.get("entry"))):
         return round(_f(plan["max_loss"]), 2), stop
     else:
         entry = _f(plan.get("entry"))
     if not entry:
         return None, stop
     risk = abs(entry - stop)
-    cost = india.round_trip(segment_of(order.get("symbol")), q, entry, stop)["total"]
+    cost = india.round_trip(segment_of(order.get("symbol")), q, entry, stop, rates=rates)["total"]
     return round(q * int(round(risk * 100)) / 100.0 + cost, 2), stop
 
 
-def plain_parts(order):
+def plain_parts(order, rates=None):
     """The ticket in plain words, one part per line."""
     side = str(order.get("side", "")).upper()
     sym = order.get("symbol", "?")
@@ -262,7 +389,7 @@ def plain_parts(order):
             parts.append(leg)
         if order.get("take_profit_limit_price") is not None:
             parts.append("take-profit %s" % _p(order["take_profit_limit_price"]))
-        loss, stop = max_loss(order)
+        loss, stop = max_loss(order, rates)
         if loss is not None:
             parts.append("max loss about %s with costs if the stop fills at %s (it can fill worse in a fast "
                          "market or a band freeze)" % (_money(loss), _p(stop)))
@@ -280,12 +407,12 @@ def plain_parts(order):
     return ["%s %s, %s, %s" % (side, what, how, tif)]
 
 
-def plain(order):
+def plain(order, rates=None):
     """BUY 73 RELIANCE, market, good for today / stop-loss 1215.35 / take-profit 1240.25 / max loss ..."""
-    return " / ".join(plain_parts(order))
+    return " / ".join(plain_parts(order, rates))
 
 
-def amount_numbers(order):
+def amount_numbers(order, rates=None):
     nums = []
     # every amount the ticket can show, and the count of lots (not a lot's size: "75" is half of a 150-unit order)
     for k in ("qty", "lots", "limit_price", "stop_price", "stop_loss_stop_price", "take_profit_limit_price",
@@ -294,13 +421,13 @@ def amount_numbers(order):
             v = _f(order[k])
             if v is not None:
                 nums.append(v)
-    loss, _ = max_loss(order)
+    loss, _ = max_loss(order, rates)
     if loss is not None:
         nums.append(loss)
     return nums
 
 
-def parse_yes(reply, order, batch_symbols=()):
+def parse_yes(reply, order, batch_symbols=(), rates=None):
     """Is this reply an explicit yes for THIS one order? Returns (ok, why)."""
     raw = (reply or "").strip()
     if not raw:
@@ -337,11 +464,11 @@ def parse_yes(reply, order, batch_symbols=()):
     nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", rest)]
     left = re.findall(r"[a-z']+", rest.lower())
     nums += [1.0 for i, w in enumerate(left) if w == "one" and (i == 0 or left[i - 1] not in POINTERS)]
-    want = amount_numbers(order)
+    want = amount_numbers(order, rates)
     off = [n for n in nums if not any(abs(n - w) < 0.005 for w in want)]
     if off:
-        return False, "the reply says %s, but this order is %s" % (", ".join(_str_num(n) for n in off), plain(order))
-    return True, "explicit yes for %s" % plain(order)
+        return False, "the reply says %s, but this order is %s" % (", ".join(_str_num(n) for n in off), plain(order, rates))
+    return True, "explicit yes for %s" % plain(order, rates)
 
 
 # ---------------------------------------------------------------- state
@@ -400,8 +527,15 @@ def live_problem(cfg):
     """Why live tickets cannot go out, or None (paper needs nothing)."""
     if cfg.get("paper", True):
         return None
-    if str(cfg.get("broker", "zerodha")).lower() != "zerodha":
-        return "this pack sends live orders to Zerodha only (\"broker\": \"zerodha\")"
+    if broker_of(cfg) not in india.BROKERS:
+        return ("this pack sends live orders to Zerodha (\"broker\": \"zerodha\") or Dhan "
+                "(\"broker\": \"dhan\") only")
+    if is_dhan(cfg):
+        if cfg.get("static_ip_registered") is not True:
+            return ("live API orders must come from a static IP registered with Dhan (SEBI rule since 1 Apr "
+                    "2026). Register it in Dhan's web profile or POST /v2/ip/setIP, then set "
+                    "\"static_ip_registered\": true in trader/config.json, or stay on paper")
+        return None
     if cfg.get("static_ip_registered") is not True:
         return ("live API orders must come from a static IP registered in Kite (SEBI rule since 1 Apr 2026). "
                 "Register it in Kite, then set \"static_ip_registered\": true in trader/config.json, or stay on "
@@ -409,28 +543,57 @@ def live_problem(cfg):
     return None
 
 
-def render(order, idx, total, cfg, risk, state, today):
+def render(order, idx, total, cfg, risk, state, today, scrip=None):
     ready, label, rv = status_of(order, risk, state, today)
     paper = cfg.get("paper", True)
-    acct = "PAPER ledger (no broker)" if paper else "LIVE ZERODHA ACCOUNT, REAL MONEY"
+    dhan = is_dhan(cfg)
+    acct = ("PAPER ledger (no broker)" if paper else
+            "LIVE DHAN ACCOUNT, REAL MONEY" if dhan else "LIVE ZERODHA ACCOUNT, REAL MONEY")
     lines = ["ORDER %d of %d, %s" % (idx, total, acct)]
-    for part in plain_parts(order):
+    for part in plain_parts(order, rates_of(cfg)):
         lines.append("  " + part)
     plan = order.get("plan") or {}
     if plan.get("costs_at_stop") is not None:
-        lines.append("  costs (Zerodha, round trip): %s at the stop, %s at the target"
-                     % (_money(plan["costs_at_stop"]), _money(plan.get("costs_at_target") or 0)))
+        at_stop, at_target = plan["costs_at_stop"], plan.get("costs_at_target") or 0
+        rates = rates_of(cfg)
+        q = _f(order.get("qty"))
+        entry, stop, target = _f(plan.get("entry")), _f(plan.get("stop")), _f(plan.get("target"))
+        if rates is not india.RATES and q and entry and stop and target:
+            # sized under another broker's table: re-figure the charges with this broker's, as max_loss does
+            seg = segment_of(str(order.get("symbol", "")))
+            at_stop = india.round_trip(seg, int(q), entry, stop, rates=rates)["total"]
+            at_target = india.round_trip(seg, int(q), entry, target, rates=rates)["total"]
+        lines.append("  costs (%s, round trip): %s at the stop, %s at the target"
+                     % (broker_label(cfg), _money(at_stop), _money(at_target)))
     if order.get("why"):
         lines.append("  why: " + order["why"])
     problem = live_problem(cfg)
     if problem and ready:
         ready, label = False, "NOT READY: " + problem
+    late = square_off_problem(order, cfg, rv) if not paper else None
+    if late and ready:
+        ready, label = False, "NOT READY: " + late
     lines.append("  " + label)
     for w in (rv or {}).get("warnings", []):
         lines.append("  note: " + w)
     if paper:
         lines.append("  Paper: nothing goes to a broker. After your yes, the fill is recorded in")
-        lines.append("  trader/portfolio.json at the next bar's open, with Zerodha's charges.")
+        lines.append("  trader/portfolio.json at the next bar's open, with %s's charges." % broker_label(cfg))
+    elif dhan:
+        sid = scrip_id(order, scrip)
+        lines.extend(dhan_lookup_lines(order, sid))
+        lines.append("  Now call the Dhan MCP trading_agent_tool with exactly:")
+        for c in dhan_calls(order, sid):
+            lines.append("    %s:" % c["when"])
+            for l in json.dumps(c["input"], indent=2).splitlines():
+                lines.append("      " + l)
+        if is_bracket(order):
+            lines.append("  Dhan's call here is one order, so the stop goes in after the entry fills, with the")
+            lines.append("  FILLED quantity (check orderbook_agent_tool): a part-filled entry gets a smaller stop.")
+            lines.append("  If the stop is rejected or denied, the position has no stop: flatten now. The")
+            lines.append("  target %s is an alert (bharat-alerts); taking it is a new sell ticket, after"
+                         % _p(order.get("take_profit_limit_price")))
+            lines.append("  cancelling the stop, so two exits can never both fill.")
     else:
         lines.append("  Claude will call the Kite MCP server's place_order with exactly:")
         for c in kite_calls(order):
@@ -449,17 +612,28 @@ def render(order, idx, total, cfg, risk, state, today):
     return "\n".join(lines), ready
 
 
-def ticket_json(order, idx, cfg, risk, state, today):
+def ticket_json(order, idx, cfg, risk, state, today, scrip=None):
     ready, label, rv = status_of(order, risk, state, today)
     problem = live_problem(cfg)
     if problem and ready:
         ready, label = False, "NOT READY: " + problem
-    loss, stop = max_loss(order)
     paper = bool(cfg.get("paper", True))
-    return {"index": idx, "ready": ready, "status": label, "plain": plain(order),
+    late = square_off_problem(order, cfg, rv) if not paper else None
+    if late and ready:
+        ready, label = False, "NOT READY: " + late
+    rates = rates_of(cfg)
+    loss, stop = max_loss(order, rates)
+    dhan = is_dhan(cfg)
+    if paper:
+        broker, tool, calls = "paper ledger", None, []
+    elif dhan:
+        broker, tool, calls = "dhan", "trading_agent_tool", dhan_calls(order, scrip_id(order, scrip))
+    else:
+        broker, tool, calls = "zerodha", "place_order", kite_calls(order)
+    return {"index": idx, "ready": ready, "status": label, "plain": plain(order, rates),
             "fingerprint": fingerprint(order), "paper": paper,
-            "broker": "paper ledger" if paper else "zerodha", "tool": None if paper else "place_order",
-            "calls": [] if paper else kite_calls(order), "why": order.get("why", ""),
+            "broker": broker, "tool": tool,
+            "calls": calls, "why": order.get("why", ""),
             "bracket": is_bracket(order), "max_loss": loss, "stop": stop}
 
 
@@ -468,7 +642,7 @@ def ticket_json(order, idx, cfg, risk, state, today):
 def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date):
     """Record a filled order in trader/portfolio.json: cash and shares, with a
     cost-basis lot per buy (oldest lots are relieved first on a sell), and
-    Zerodha's intraday charges for this one order taken out of the cash."""
+    the configured broker's intraday charges for this one order taken out of the cash."""
     pf = read_json(portfolio_path, "portfolio", required=False)
     if pf is None:
         budget = cfg.get("budget")
@@ -481,7 +655,7 @@ def apply_fill(portfolio_path, cfg, symbol, side, qty, price, date):
         raise TicketError("a fill needs a positive qty and price")
     cost = round(qty * price, 2)
     fut = segment_of(symbol) == "fut"
-    charges = india.leg_costs(segment_of(symbol), side, qty, price)["total"]
+    charges = india.leg_costs(segment_of(symbol), side, qty, price, rates=rates_of(cfg))["total"]
     pos = None
     for p in pf.setdefault("positions", []):
         if str(p.get("ticker", "")).upper() == symbol:
@@ -601,12 +775,12 @@ def cmd_show(a):
     orders, cfg, risk, state, today, now = _load(a)
     picks = [(a.index, _pick(orders, a.index))] if a.index else list(enumerate(orders, 1))
     if a.json:
-        out = [ticket_json(o, i, cfg, risk, state, today) for i, o in picks]
+        out = [ticket_json(o, i, cfg, risk, state, today, a.scrip_master) for i, o in picks]
         print(json.dumps(out[0] if a.index else out, indent=2))
         return 0 if any(t["ready"] for t in out) else 1
     blocks, any_ready = [], False
     for i, o in picks:
-        text, ready = render(o, i, len(orders), cfg, risk, state, today)
+        text, ready = render(o, i, len(orders), cfg, risk, state, today, a.scrip_master)
         blocks.append(text)
         any_ready = any_ready or ready
     print("\n\n".join(blocks))
@@ -628,25 +802,47 @@ def cmd_approve(a):
         late = entry_now_problem(cfg, risk, now)
         if late:
             raise TicketError("order %d is not ready: %s" % (a.index, late))
-    ok, why = parse_yes(a.reply, order, [o.get("symbol", "") for o in orders])
+    late = square_off_problem(order, cfg, rv) if not cfg.get("paper", True) else None
+    if late:
+        raise TicketError("order %d cannot go live: %s" % (a.index, late))
+    rates = rates_of(cfg)
+    ok, why = parse_yes(a.reply, order, [o.get("symbol", "") for o in orders], rates)
     if not ok:
         print("Not recorded: %s. Ask the user again with the ticket for order %d." % (why, a.index))
         return 1
-    loss, stop = max_loss(order)
+    loss, stop = max_loss(order, rates)
     if rv and rv.get("max_loss") is not None:
         loss = rv["max_loss"]          # what bharat-risk checked, so the daily limit counts the same number
     rec = {"at": ist_iso(now), "date": today, "index": a.index, "fingerprint": fingerprint(order),
            "symbol": str(order.get("symbol", "")).upper(), "side": order.get("side"),
            "qty": order.get("qty"), "kind": kind_of(order, rv), "max_loss": loss, "stop": stop,
-           "plain": plain(order), "status": "approved", "reply": a.reply,
-           "paper": bool(cfg.get("paper", True)), "broker": "paper ledger" if cfg.get("paper", True) else "zerodha"}
+           "plain": plain(order, rates), "status": "approved", "reply": a.reply,
+           "paper": bool(cfg.get("paper", True)),
+           "broker": "paper ledger" if cfg.get("paper", True) else broker_of(cfg)}
     state.setdefault("orders", []).append(rec)
     write_json(a.state, state)
-    print("Recorded your yes for order %d: %s." % (a.index, plain(order)))
+    print("Recorded your yes for order %d: %s." % (a.index, plain(order, rates)))
     if cfg.get("paper", True):
         print("Paper: no broker call. Record the fill at the next bar's open:")
         print("  ticket.py result --index %d --status placed --filled-qty %s --filled-price P"
               % (a.index, _str_num(order.get("qty"))))
+    elif is_dhan(cfg):
+        sid = scrip_id(order, a.scrip_master)
+        calls = dhan_calls(order, sid)
+        for l in dhan_lookup_lines(order, sid, indent=""):
+            print(l)
+        print("Now call the Dhan MCP trading_agent_tool with exactly:")
+        print(json.dumps(calls[0]["input"], indent=2))
+        if len(calls) > 1:
+            print("After it fills, the stop (one more trading_agent_tool call, same yes):")
+            print(json.dumps(calls[1]["input"], indent=2))
+            print("Its quantity = the FILLED quantity (check orderbook_agent_tool): a part-filled entry gets a "
+                  "smaller stop,")
+            print("or the stop would sell more than you hold and leave you short.")
+            print("If the stop is rejected or denied, the position has no stop: flatten it now (ticket.py flatten,")
+            print("bharat-risk, the user's yes) and tell the user.")
+        print("Claude's card shows Allow once / Deny for each call. Then: ticket.py result --index %d --status "
+              "placed|denied|failed --broker-id ID" % a.index)
     else:
         calls = kite_calls(order)
         print("Now call the Kite MCP place_order with exactly:")
@@ -666,12 +862,13 @@ def cmd_approve(a):
 def cmd_decline(a):
     orders, cfg, risk, state, today, now = _load(a)
     order = _pick(orders, a.index)
+    rates = rates_of(cfg)
     rec = {"at": ist_iso(now), "date": today, "index": a.index, "fingerprint": fingerprint(order),
            "symbol": str(order.get("symbol", "")).upper(), "side": order.get("side"),
-           "plain": plain(order), "status": "declined", "reply": a.reply or "no"}
+           "plain": plain(order, rates), "status": "declined", "reply": a.reply or "no"}
     state.setdefault("orders", []).append(rec)
     write_json(a.state, state)
-    print("Recorded: you said no to order %d (%s). Nothing was sent." % (a.index, plain(order)))
+    print("Recorded: you said no to order %d (%s). Nothing was sent." % (a.index, plain(order, rates)))
     return 0
 
 
@@ -726,7 +923,10 @@ def cmd_flatten(a):
     no_pinned_clock_live(a, cfg)
     sym = a.symbol.strip().upper()
     now, today = _clock(a)
-    source = "the broker, get_positions"
+    dhan = is_dhan(cfg)
+    live = not cfg.get("paper", True)
+    source = ("the broker, portfolio_agent_tool" if live else "the broker's positions") if dhan \
+        else "the broker, get_positions"
     if a.qty is not None:
         qty = _f(a.qty)
         if qty is None or qty <= 0:
@@ -737,8 +937,10 @@ def cmd_flatten(a):
                   if str(p.get("ticker") or p.get("symbol") or "").upper() == sym)
         source = a.portfolio
         if qty <= 1e-9:
-            raise TicketError("nothing to flatten: no %s shares in %s. Check the broker (get_positions) "
-                              "and pass --qty if you do hold some" % (sym, a.portfolio))
+            raise TicketError("nothing to flatten: no %s shares in %s. Check the broker (%s) "
+                              "and pass --qty if you do hold some"
+                              % (sym, a.portfolio, ("portfolio_agent_tool" if live else "its positions")
+                                 if dhan else "get_positions"))
     plan = read_json(a.plan, "plan", required=False) or {}
     mine = sym in (str(plan.get("symbol", "")).upper(), str(plan.get("contract", "")).upper())
     flat_by = (plan.get("flat_by") if mine else None) or cfg.get("flat_by") or "15:15"
@@ -746,13 +948,16 @@ def cmd_flatten(a):
     fut = seg == "fut"
     if seg == "opt" and a.limit is None:
         raise TicketError("an option is flattened at a limit, never market (a market sell can fill far under its "
-                          "value): read the bid on Kite and pass --limit PRICE")
+                          "value): read the bid on %s and pass --limit PRICE" % ("Dhan" if dhan else "Kite"))
     if a.limit is not None and not (_f(a.limit) is not None and math.isfinite(_f(a.limit)) and _f(a.limit) > 0):
         raise TicketError("--limit wants a price above 0, got %r" % a.limit)
+    off = "the broker's 15:20 square-off"
+    if dhan:
+        off = "Dhan's %s auto square-off" % india.square_off_for("dhan", seg).strftime("%H:%M")
     order = {"symbol": sym, "exchange": "NSE" if seg == SEGMENT else "NFO", "product": "MIS", "side": "sell",
              "qty": _str_num(qty), "type": "limit" if a.limit is not None else "market", "time_in_force": "day",
-             "why": "flat by %s IST: closes the %s intraday trade before the broker's 15:20 square-off "
-                    "(qty from %s)" % (flat_by, sym, source)}
+             "why": "flat by %s IST: closes the %s intraday trade before %s "
+                    "(qty from %s)" % (flat_by, sym, off, source)}
     lim = None
     if a.limit is not None:   # NSE rejects an off-tick price; down, so the sell that gets you out fills
         lim = india.tick_round(_f(a.limit), mode="down")
@@ -782,9 +987,17 @@ def cmd_flatten(a):
     print("  1. bharat-risk: check.py. A sell that only closes what you hold is never blocked by the daily")
     print("     limits or the entry window.")
     print("  2. ticket.py show, then the user's yes for this one order.")
-    print("  3. Live: if the stop (SL-M, or SL for an option) is still open, cancel it FIRST (get_orders, then cancel_order, Needs")
-    print("     approval), or the stop and this sell could both fill and leave you short. Then place_order")
-    print("     with the ticket. Paper: record the fill with ticket.py fill.")
+    if dhan and live:
+        print("  3. Live: get the positions with portfolio_agent_tool. If the stop (STOP_LOSS_MARKET, or STOP_LOSS for an")
+        print("     option) is still open, cancel it FIRST with trading_agent_tool (the user's approval), or the stop")
+        print("     and this sell could both fill and leave you short. Then place the ticket's order with")
+        print("     trading_agent_tool. Paper: record the fill with ticket.py fill.")
+    elif dhan:
+        print("  3. Paper: record the fill with ticket.py fill.")
+    else:
+        print("  3. Live: if the stop (SL-M, or SL for an option) is still open, cancel it FIRST (get_orders, then cancel_order, Needs")
+        print("     approval), or the stop and this sell could both fill and leave you short. Then place_order")
+        print("     with the ticket. Paper: record the fill with ticket.py fill.")
     return 0
 
 
@@ -819,6 +1032,8 @@ def main(argv=None):
         p.add_argument("--config", default="trader/config.json")
         p.add_argument("--risk", default="trader/state/risk.json")
         p.add_argument("--state", default="trader/state/broker.json")
+        p.add_argument("--scrip-master", default="trader/state/dhan-scrip-master.csv",
+                       help="Dhan's compact scrip master CSV, if you saved one (Dhan accounts only)")
         clock(p)
 
     p = sub.add_parser("show", help="render the tickets")

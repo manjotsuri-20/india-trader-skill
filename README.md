@@ -120,6 +120,38 @@ Code to it with
 `claude mcp add -s local --transport http kite http://127.0.0.1:8080/mcp`.
 `/bharat-broker` walks through the details.
 
+### Live trading setup (Dhan)
+
+Dhan runs its own hosted MCP server, so nothing is cloned, built or kept
+running, and there is no key file. Paper trading needs none of this. Run the
+same script with the broker named (macOS or Linux; it needs git and Python 3,
+not Go):
+
+```bash
+INDIA_TRADER_BROKER=dhan bash setup-trader.sh /Volumes/MySSD/trader
+```
+
+It installs the eleven skills for that folder, sets `"broker": "dhan"` in
+`trader/config.json` with `"paper": true` kept, connects Claude Code to
+`https://mcp.dhan.co/mcp`, and puts Dhan's order tool
+(`mcp__dhan__trading_agent_tool`) in both `permissions.deny` and
+`permissions.ask` in your folder's `.claude/settings.json`. Run it again any
+time: nothing is added twice and your config values are kept. Then:
+
+1. **Log in.** `cd` into your folder, run `claude`, then `/mcp` and
+   authenticate with Dhan in the browser. No key or token is typed anywhere.
+2. **Read-only first.** Ask Claude for your Dhan positions and margin. The
+   deny rule stops any order.
+3. **Live, when you decide.** Register your static IP in Dhan's web profile
+   (SEBI's rule, same as Zerodha), set `"static_ip_registered": true` and
+   `"paper": false` in `trader/config.json`, and delete the
+   `mcp__dhan__trading_agent_tool` line under `permissions.deny`. The ask
+   rule stays, so every order still shows Claude's Allow once card. Start
+   with the smallest trade you can.
+
+Dhan squares off intraday equity at 15:10 and F&O at 15:25, so keep
+`flat_by` before that; `/bharat-risk` blocks a plan that does not.
+
 ## The eleven
 
 | command | job | what it does |
@@ -131,7 +163,7 @@ Code to it with
 | `/bharat-timemachine` | Time Machine | Replays the trade 10,000 times plus every past time the setup fired. |
 | `/bharat-budget` | Budget Manager | Sizes every position to your budget and max loss, Zerodha's charges included. |
 | `/bharat-risk` | Risk Manager | Checks every trade against your limits, the costs, the entry window and the price band. |
-| `/bharat-broker` | Order Executor | Paper ledger by default; Zerodha through a self-hosted Kite MCP server, never without your yes. |
+| `/bharat-broker` | Order Executor | Paper ledger by default; Zerodha (self-hosted Kite MCP server) or Dhan (official Dhan MCP), never without your yes. |
 | `/bharat-alerts` | Price Alerts | Rings on the stop, the target and 15:15; keeps the NSE clock and holidays. |
 | `/bharat-analyst` | Results Analyst | Reads quarterly results from NSE's filings: revenue, EBITDA, net profit, EPS, QoQ and YoY. |
 | `/bharat-insider` | Insider Tracker | SEBI insider disclosures, bulk and block deals, and FII/DII flows. |
@@ -398,9 +430,9 @@ or rate-limit you. NSE's website blocks some scripted requests; the tools say
 so instead of guessing. Check anything that matters against your broker
 before you act on it.
 
-**Costs and taxes change.** The charges in `india.py` are Zerodha's published
-rates on 4 November 2026 (including the STT rise from the 2026 Budget for
-F&O). Check them against your contract note. Intraday equity profits are
+**Costs and taxes change.** The charges in `india.py` are your configured
+broker's published rates (Zerodha's on 4 November 2026, Dhan's on 5 December
+2026, including the STT rise from the 2026 Budget for F&O). Check them against your contract note. Intraday equity profits are
 taxed as speculative business income, F&O as non-speculative business
 income. Nothing here is tax advice.
 

@@ -337,3 +337,113 @@ class OptionsMath(unittest.TestCase):
             for r in json.load(fh)["rows"]:
                 self.assertAlmostEqual(india.round_trip("opt", r["qty"], r["buy"], r["sell"])["total"], r["total"],
                                        delta=0.01)
+
+
+ZERODHA_RATES_LITERAL = {
+    "checked": "2026-11-04",
+    "eq_intraday": {"brokerage_pct": 0.0003, "brokerage_cap": 20.0, "stt_sell_pct": 0.00025,
+                    "exchange_pct": 0.0000297, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+                    "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+    "fut": {"brokerage_pct": 0.0003, "brokerage_cap": 20.0, "stt_sell_pct": 0.0005,
+            "exchange_pct": 0.0000173, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00002, "gst_pct": 0.18},
+    "opt": {"brokerage_pct": None, "brokerage_cap": 20.0, "stt_sell_pct": 0.0015,
+            "exchange_pct": 0.0003503, "ipft_pct": 0.000005, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+}
+DHAN_EXPECTED = {
+    "eq_intraday": {"brokerage_pct": 0.0003, "brokerage_cap": 20.0, "stt_sell_pct": 0.00025,
+                    "exchange_pct": 0.000030699, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+                    "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+    "fut": {"brokerage_pct": None, "brokerage_cap": 20.0, "stt_sell_pct": 0.0005,
+            "exchange_pct": 0.0000173, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00002, "gst_pct": 0.18},
+    "opt": {"brokerage_pct": None, "brokerage_cap": 20.0, "stt_sell_pct": 0.0015,
+            "exchange_pct": 0.0003503, "ipft_pct": 0.000005, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+}
+
+
+class DhanRates(unittest.TestCase):
+    def test_the_dhan_table_holds_the_published_fractions(self):
+        d = india.DHAN_RATES
+        self.assertEqual(d["checked"], "2026-12-05")
+        self.assertEqual(set(d), set(india.RATES))
+        for seg, row in DHAN_EXPECTED.items():
+            self.assertEqual(set(d[seg]), set(india.RATES[seg]), seg)
+            for k, v in row.items():
+                if v is None:
+                    self.assertIsNone(d[seg][k], (seg, k))
+                else:
+                    self.assertAlmostEqual(d[seg][k], v, places=12, msg=(seg, k))
+
+    def test_the_zerodha_table_and_clock_constants_stay_as_they_were(self):
+        self.assertEqual(india.RATES, ZERODHA_RATES_LITERAL)
+        self.assertEqual((india.SQUARE_OFF, india.FLAT_BY), (time(15, 20), time(15, 15)))
+        import inspect
+        self.assertEqual(list(inspect.signature(india.round_trip).parameters),
+                         ["segment", "qty", "buy", "sell", "rates"])
+        self.assertEqual(list(inspect.signature(india.leg_costs).parameters),
+                         ["segment", "side", "qty", "price", "rates"])
+        # a Dhan table has to exist beside it, not replace it
+        self.assertIsNot(india.DHAN_RATES, india.RATES)
+
+    def test_rates_for_resolves_a_broker_name(self):
+        for b in ("zerodha", "ZERODHA", None, ""):
+            self.assertIs(india.rates_for(b), india.RATES, b)
+        for b in ("dhan", "Dhan"):
+            self.assertIs(india.rates_for(b), india.DHAN_RATES, b)
+        with self.assertRaisesRegex(ValueError, "upstox"):
+            india.rates_for("upstox")
+        self.assertEqual(india.BROKERS, ("zerodha", "dhan"))
+        self.assertEqual(india.BROKER_RATES, {"zerodha": india.RATES, "dhan": india.DHAN_RATES})
+
+    def test_broker_name_gives_the_display_name(self):
+        self.assertEqual([india.broker_name(b) for b in ("dhan", "DHAN", "zerodha", None, "")],
+                         ["Dhan", "Dhan", "Zerodha", "Zerodha", "Zerodha"])
+        with self.assertRaisesRegex(ValueError, "upstox"):
+            india.broker_name("upstox")
+        self.assertEqual(india.BROKER_NAMES, {"zerodha": "Zerodha", "dhan": "Dhan"})
+
+    def test_square_off_for_gives_each_brokers_time_per_segment(self):
+        for seg in ("eq_intraday", "fut", "opt"):
+            self.assertEqual(india.square_off_for("zerodha", seg), time(15, 20), seg)
+            self.assertEqual(india.square_off_for(None, seg), time(15, 20), seg)
+        self.assertEqual(india.square_off_for("dhan", "eq_intraday"), time(15, 10))
+        self.assertEqual(india.square_off_for("dhan", "fut"), time(15, 25))
+        self.assertEqual(india.square_off_for("dhan", "opt"), time(15, 25))
+        with self.assertRaisesRegex(ValueError, "upstox"):
+            india.square_off_for("upstox", "eq_intraday")
+        self.assertEqual(india.SQUARE_OFF, time(15, 20))
+
+    def test_dhan_futures_and_options_brokerage_is_a_flat_20_a_leg(self):
+        d, z = india.DHAN_RATES, india.RATES
+        fut_d = india.round_trip("fut", 75, 100.0, 100.0, rates=d)
+        fut_z = india.round_trip("fut", 75, 100.0, 100.0, rates=z)
+        self.assertEqual(fut_d["brokerage"], 40.0)
+        self.assertEqual(fut_z["brokerage"], 4.5)
+        self.assertEqual(india.round_trip("opt", 75, 100.0, 100.0, rates=d)["brokerage"], 40.0)
+        self.assertEqual(india.round_trip("eq_intraday", 10, 1000.0, 1000.0, rates=d)["brokerage"], 6.0)
+        self.assertAlmostEqual(fut_d["total"] - fut_z["total"], 41.89, delta=0.011)
+
+    def test_dhan_cost_figures_by_hand(self):
+        # fut 75 x 100 both ways: turnover 15,000; brokerage 20 + 20 = 40.00; STT 0.0005 x 7,500 = 3.75 -> 4;
+        # NSE 15,000 x 0.0000173 = 0.2595 -> 0.26, IPFT 15,000 x 0.000001 = 0.015 -> 0.01 (the float is just
+        # under, half-up on its exact value), exchange 0.27; SEBI 0.015 -> 0.01; GST 0.18 x (40 + 0.27 + 0.01)
+        # = 7.2504 -> 7.25; stamp 0.00002 x 7,500 = 0.15 -> 0; total 40 + 4 + 0.27 + 7.25 + 0.01 + 0 = 51.53
+        f = india.round_trip("fut", 75, 100.0, 100.0, rates=india.DHAN_RATES)
+        self.assertEqual((f["brokerage"], f["stt"], f["exchange"], f["sebi"], f["gst"], f["stamp"], f["total"]),
+                         (40.0, 4.0, 0.27, 0.01, 7.25, 0.0, 51.53))
+        # opt 75 x 100 both ways: brokerage 40; STT 0.0015 x 7,500 = 11.25 -> 11; NSE 15,000 x 0.0003503 = 5.2545
+        # -> 5.25, IPFT 15,000 x 0.000005 = 0.075 -> 0.08 (exchange 5.33); SEBI 0.01; GST 0.18 x (40 + 5.33 + 0.01)
+        # = 8.1612 -> 8.16; stamp 0.00003 x 7,500 = 0.225 -> 0; total 40 + 11 + 5.33 + 8.16 + 0.01 = 64.50
+        o = india.round_trip("opt", 75, 100.0, 100.0, rates=india.DHAN_RATES)
+        self.assertEqual((o["brokerage"], o["stt"], o["exchange"], o["gst"], o["stamp"], o["total"]),
+                         (40.0, 11.0, 5.33, 8.16, 0.0, 64.5))
+        # equity 10 x 1,000 both ways: turnover 20,000; brokerage 0.0003 x 10,000 = 3.00 a leg = 6.00;
+        # STT 0.00025 x 10,000 = 2.5 -> 3; NSE 20,000 x 0.000030699 = 0.61398 -> 0.61, IPFT 0.02 (exchange 0.63);
+        # SEBI 0.02; GST 0.18 x (6 + 0.63 + 0.02) = 1.197 -> 1.20; stamp 0.00003 x 10,000 = 0.3 -> 0;
+        # total 6 + 3 + 0.63 + 1.20 + 0.02 = 10.85
+        e = india.round_trip("eq_intraday", 10, 1000.0, 1000.0, rates=india.DHAN_RATES)
+        self.assertEqual((e["brokerage"], e["stt"], e["exchange"], e["sebi"], e["gst"], e["total"]),
+                         (6.0, 3.0, 0.63, 0.02, 1.2, 10.85))

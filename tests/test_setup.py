@@ -210,5 +210,122 @@ class SetupScript(unittest.TestCase):
             self.assertFalse("add-from-claude-desktop" in text, path)  # the old stdio copy cannot log in
 
 
+DHAN_TOOL = "mcp__dhan__trading_agent_tool"
+DHAN_ADD = "claude mcp add -s local --transport http dhan https://mcp.dhan.co/mcp"
+DHAN_REMOVE = "claude mcp remove dhan -s local"
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class DhanSetup(unittest.TestCase):
+    """INDIA_TRADER_BROKER=dhan: the official Dhan MCP over OAuth, nothing built, no key file."""
+    setUp = SetupScript.setUp
+    tearDown = SetupScript.tearDown
+    fake = SetupScript.fake
+    called = SetupScript.called
+
+    def run_dhan(self, target=None, broker="dhan"):
+        self.fake("uname", "#!/bin/sh\necho Darwin\n")
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ.get("PATH", ""), HOME=self.home,
+                   CLAUDE_DESKTOP_CONFIG=self.cfg, INDIA_TRADER_SKIP_TESTS="1", CALLS=self.calls)
+        env.pop("INDIA_TRADER_BROKER", None)
+        if broker is not None:
+            env["INDIA_TRADER_BROKER"] = broker
+        return subprocess.run(["bash", SCRIPT, target or self.target], env=env, capture_output=True, text=True)
+
+    def settings_path(self):
+        return os.path.join(self.target, ".claude", "settings.json")
+
+    def load_settings(self):
+        with open(self.settings_path()) as fh:
+            return json.load(fh)
+
+    def load_config(self):
+        with open(os.path.join(self.target, "trader", "config.json")) as fh:
+            return json.load(fh)
+
+    def test_connects_the_dhan_mcp_and_builds_nothing(self):
+        r = self.run_dhan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.called()
+        self.assertIn(DHAN_REMOVE, calls)
+        self.assertIn(DHAN_ADD, calls)
+        self.assertLess(calls.index(DHAN_REMOVE), calls.index(DHAN_ADD))
+        self.assertEqual([c for c in calls if "kite" in c or c.startswith(("launchctl", "systemctl"))], [])
+        self.assertFalse(os.path.exists(self.keys))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "kite-mcp-server")))
+        self.assertTrue(os.path.isdir(os.path.join(self.target, ".claude", "skills", "bharat-risk")))
+
+    def test_writes_broker_dhan_keeps_paper_and_adds_the_deny_and_ask_rules(self):
+        os.makedirs(os.path.join(self.target, ".claude"))
+        old = {"model": "opus", "permissions": {"allow": ["Bash(ls)"], "deny": ["Bash(rm:*)"],
+                                                "ask": ["mcp__kite__place_order", "mcp__kite__cancel_order"]}}
+        with open(self.settings_path(), "w") as fh:
+            json.dump(old, fh)
+        r = self.run_dhan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = self.load_config()
+        self.assertEqual((cfg.get("broker"), cfg.get("paper")), ("dhan", True))
+        s = self.load_settings()
+        self.assertEqual(s["model"], "opus")
+        perms = s["permissions"]
+        self.assertIn(DHAN_TOOL, perms.get("deny", []))
+        self.assertIn(DHAN_TOOL, perms["ask"])
+        self.assertEqual(perms["allow"], ["Bash(ls)"])
+        self.assertIn("Bash(rm:*)", perms["deny"])
+        self.assertLessEqual(set(old["permissions"]["ask"]), set(perms["ask"]))
+        self.assertNotIn(DHAN_TOOL, perms["allow"])
+        self.assertIn("/mcp", r.stdout)
+        self.assertIn("browser", r.stdout)
+        self.assertIn("Dhan", r.stdout)
+        self.assertIn("static IP", r.stdout)
+
+    def test_a_second_run_adds_nothing_twice_and_keeps_your_config(self):
+        self.assertEqual(self.run_dhan().returncode, 0)
+        path = os.path.join(self.target, "trader", "config.json")
+        cfg = self.load_config()
+        cfg["account_inr"] = 50000
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        r = self.run_dhan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        perms = self.load_settings()["permissions"]
+        self.assertEqual(perms.get("deny", []).count(DHAN_TOOL), 1)
+        self.assertEqual(perms.get("ask", []).count(DHAN_TOOL), 1)
+        cfg = self.load_config()
+        self.assertEqual((cfg.get("broker"), cfg.get("paper"), cfg.get("account_inr")), ("dhan", True, 50000))
+
+    def test_the_default_run_is_the_zerodha_run_and_dhan_is_only_added_on_request(self):
+        def snapshot(r):
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(self.keys) as fh:
+                keys = fh.read()
+            return (self.called(), keys, self.load_settings(), self.load_config())
+
+        a = snapshot(self.run_dhan(broker=None))
+        for p in (self.calls, self.keys):
+            os.remove(p)
+        shutil.rmtree(self.target)
+        b = snapshot(self.run_dhan(broker="zerodha"))
+        self.assertEqual(a, b)
+        self.assertNotIn("dhan", json.dumps(a).lower())
+        # asked for, Dhan shows up in the calls: the run above never mentions it
+        os.remove(self.calls)
+        self.assertEqual(self.run_dhan(broker="dhan").returncode, 0)
+        self.assertIn(DHAN_ADD, self.called())
+
+    def test_the_dhan_files_are_written_atomically(self):
+        r = self.run_dhan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for folder in (os.path.join(self.target, "trader"), os.path.join(self.target, ".claude")):
+            left = [f for f in os.listdir(folder) if f.endswith(".tmp") or ".tmp" in f or f.startswith(".")]
+            self.assertEqual(left, [], folder)
+        self.load_config()
+        self.load_settings()
+
+    def test_the_inline_python_writes_through_a_temp_file_and_os_replace(self):
+        with open(SCRIPT) as fh:
+            self.assertTrue("os.replace(" in fh.read(), "setup-trader.sh never calls os.replace(")
+
+
 if __name__ == "__main__":
     unittest.main()

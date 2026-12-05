@@ -18,17 +18,27 @@
 #
 # Your Kite key and secret go in ~/.config/kite-mcp-server/env afterwards,
 # typed by you. Never in this repo, never in a chat.
+#
+# Dhan instead of Zerodha: INDIA_TRADER_BROKER=dhan bash setup-trader.sh /path
+# Nothing is cloned or built and there is no key file: Claude Code connects to
+# Dhan's official MCP server (https://mcp.dhan.co/mcp), you log in with Dhan in
+# the browser through /mcp, and its order tool is denied and set to ask.
 set -euo pipefail
 
 usage() { echo "Usage: bash setup-trader.sh /path/to/folder   (for example /Volumes/MySSD/trader)"; }
 [ $# -eq 1 ] || { usage; exit 2; }
 W="${1%/}"
+BROKER="${INDIA_TRADER_BROKER:-zerodha}"
+case "$BROKER" in
+  zerodha|dhan) ;;
+  *) echo "INDIA_TRADER_BROKER must be zerodha (the default) or dhan, not $BROKER"; exit 2 ;;
+esac
 PARENT="$(dirname "$W")"
 # an unplugged SSD: mkdir -p would quietly make /Volumes/<name> on the internal disk
 [ -d "$PARENT" ] || { echo "No folder at $PARENT. If it is an SSD, plug it in and check its name with: ls /Volumes"; exit 1; }
 
 command -v git >/dev/null     || { echo "git is missing. macOS: xcode-select --install"; exit 1; }
-command -v go >/dev/null      || { echo "Go is missing (1.21 or newer). macOS: brew install go, or go.dev/dl"; exit 1; }
+[ "$BROKER" = dhan ] || command -v go >/dev/null || { echo "Go is missing (1.21 or newer). macOS: brew install go, or go.dev/dl"; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing. macOS: xcode-select --install"; exit 1; }
 
 LABEL="local.kite-mcp-server"
@@ -53,10 +63,14 @@ echo "== 1. Folder: $W"
 mkdir -p "$W/.claude/skills" "$W/trader"
 cd "$W"
 
+if [ "$BROKER" = zerodha ]; then
 echo "== 2. Zerodha's Kite MCP server: clone and build"
 [ -d kite-mcp-server ] || git clone https://github.com/zerodha/kite-mcp-server
 (cd kite-mcp-server && go build -o kite-mcp-server)
 chmod +x kite-mcp-server/kite-mcp-server   # exFAT drives can drop the run permission
+else
+echo "== 2. Dhan: the official hosted MCP server, nothing to build"
+fi
 
 echo "== 3. The India Trader skills, installed for this folder"
 if [ -d india-trader-skill ]; then
@@ -73,6 +87,64 @@ if [ -z "${INDIA_TRADER_SKIP_TESTS:-}" ]; then
     || echo "   Tests did not pass: the lines above say which"
 fi
 
+if [ "$BROKER" = dhan ]; then
+echo "== 5. Dhan: broker dhan in the config, order tool denied and set to ask"
+W="$W" python3 - <<'PY'
+import json, os, tempfile
+
+E = os.environ
+TOOL = "mcp__dhan__trading_agent_tool"
+
+
+def load_json(path):
+    try:
+        with open(path) as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def save_json(path, doc):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(doc, fh, indent=2)
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        except FileNotFoundError:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+cfg_path = os.path.join(E["W"], "trader", "config.json")
+cfg = load_json(cfg_path)
+cfg["broker"] = "dhan"
+cfg.setdefault("paper", True)   # paper stays on: going live is your own decision
+save_json(cfg_path, cfg)
+print("   config: " + cfg_path + " (broker dhan, paper " + ("on" if cfg["paper"] else "OFF") + ")")
+
+# The paper guard: deny while on paper (delete the line only when going live).
+# The ask rule keeps a card on every call once the deny is gone. Ask rules win over allow rules.
+settings_path = os.path.join(E["W"], ".claude", "settings.json")
+settings = load_json(settings_path)
+perms = settings.get("permissions")
+if not isinstance(perms, dict):
+    perms = settings["permissions"] = {}
+for kind in ("deny", "ask"):
+    rules = perms.get(kind)
+    if not isinstance(rules, list):
+        rules = perms[kind] = []
+    if TOOL not in rules:
+        rules.append(TOOL)
+save_json(settings_path, settings)
+print("   Dhan's order tool denied (paper guard) and set to ask: " + settings_path)
+PY
+else
 echo "== 5. The Kite server: one shared copy in the background"
 if [ -f "$CFG" ] && grep -q '"kite"' "$CFG"; then
   BACKUP="$CFG.backup-$(date +%Y%m%d-%H%M%S)"
@@ -230,6 +302,30 @@ case "$OS" in
     systemctl --user enable kite-mcp-server >/dev/null 2>&1
     systemctl --user restart kite-mcp-server ;;
 esac
+fi
+
+if [ "$BROKER" = dhan ]; then
+echo "== 6. Claude Code: connect to Dhan's MCP server"
+DHAN_URL="https://mcp.dhan.co/mcp"
+if command -v claude >/dev/null; then
+  claude mcp remove dhan -s local >/dev/null 2>&1 || true
+  claude mcp add -s local --transport http dhan "$DHAN_URL" >/dev/null
+  echo "   dhan: $DHAN_URL, for Claude Code in $W"
+else
+  echo "   Claude Code is not installed yet. Once it is, run this in $W:"
+  echo "      claude mcp add -s local --transport http dhan $DHAN_URL"
+fi
+
+echo
+echo "Done. Next:"
+echo " 1. cd \"$W\" && claude, then run /mcp and authenticate with Dhan in the browser (OAuth: no key, no token to type)"
+echo " 2. Register your static IP in Dhan's web profile (SEBI rule: orders from any other IP are rejected)"
+echo " 3. Use the skills: /bharat-scanner. Paper trading is on and Dhan's order tool is denied."
+echo " 4. Going live is your decision: set \"paper\": false and \"static_ip_registered\": true in trader/config.json,"
+echo "    and delete the mcp__dhan__trading_agent_tool line under permissions.deny in .claude/settings.json."
+echo "    The ask rule stays: every order still shows Claude's Allow once card."
+exit 0
+fi
 
 echo "== 6. Claude Code: connect to the shared server"
 if command -v claude >/dev/null; then

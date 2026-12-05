@@ -90,6 +90,7 @@ Whole shares only. The size is the smallest of four limits:
 | max order | `max_order_inr` / entry |
 | cash | (budget minus the cash buffer) x `mis_leverage` / entry, never more than the cash in `trader/portfolio.json` |
 
+The charges are the configured broker's (`"broker"` in the config: Zerodha or Dhan).
 Costs are Zerodha's intraday equity charges, checked against its own
 calculator: brokerage (the lower of Rs 20 and 0.03 % an order), STT 0.025 %
 on the sell, NSE's transaction charge 0.00297 % plus its investor protection

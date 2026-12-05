@@ -482,10 +482,12 @@ def read_config(path):
         for k in DEFAULTS:
             if doc.get(k) is not None:
                 cfg[k] = doc[k]
+        if doc.get("broker") is not None:
+            cfg["broker"] = doc["broker"]
     return cfg
 
 
-def resolve_flat_by(day, explicit, cfg, entry_time):
+def resolve_flat_by(day, explicit, cfg, entry_time, segment="eq_intraday"):
     """(HH:MM, note). The flat-by has to be before the session's close."""
     t = parse_hhmm(explicit or cfg.get("flat_by") or DEFAULTS["flat_by"], "--flat-by" if explicit else "flat_by")
     note = ""
@@ -496,7 +498,13 @@ def resolve_flat_by(day, explicit, cfg, entry_time):
         if at >= close_dt:
             raise PlanError("%s %s is at or after the %s close on %s" % (
                 "--flat-by" if explicit else "flat_by", hm(t), ampm(s[1]), day))
-        if t > india.SQUARE_OFF:
+        broker = cfg.get("broker")
+        if str(broker or "zerodha").strip().lower() == "dhan":
+            sq = india.square_off_for(broker, segment)
+            if t >= sq:
+                note = "not before %s's %s %s auto square-off: it may close you first" % (
+                    india.broker_name(broker), hm(sq), "equity" if segment == "eq_intraday" else "F&O")
+        elif t > india.SQUARE_OFF:
             note = "after the broker's %s MIS auto square-off: it may close you first" % hm(india.SQUARE_OFF)
     if entry_time and entry_time >= t:
         raise PlanError("the entry at %s is at or after your flat-by %s: there is no time left to hold it"
@@ -681,7 +689,8 @@ def build_plan(a, now_utc):
     else:
         c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
                     atr, atr_n)
-    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time,
+                                           {"fut": "fut", "opt": "opt"}.get(info.get("instrument"), "eq_intraday"))
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),

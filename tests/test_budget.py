@@ -322,3 +322,90 @@ class Options(unittest.TestCase):
         with self.assertRaises(size.SizeError) as cm:
             size.size_trade(dict(OPT_PLAN), opt_cfg(allow_fno=False), today=EX.OPT_DATE)
         self.assertIn("allow_fno", str(cm.exception))
+
+
+def dhan_cfg_file(**over):
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "config.json")
+    with open(p, "w") as fh:
+        json.dump(cfg(broker="dhan", **over), fh)
+    return d, p
+
+
+def write_doc(d, name, doc):
+    p = os.path.join(d, name)
+    with open(p, "w") as fh:
+        json.dump(doc, fh)
+    return p
+
+
+class UnknownBroker(unittest.TestCase):
+    def test_an_unknown_broker_string_sizes_as_zerodha(self):
+        z = size.size_trade(the_plan(), cfg(broker="zerodha"), today=TODAY)
+        k = size.size_trade(the_plan(), cfg(broker="kite"), today=TODAY)
+        for key in ("qty", "costs_at_stop", "costs_at_target", "max_loss", "gain_at_target"):
+            self.assertEqual(k[key], z[key], key)
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+        texts = []
+        for b in ("zerodha", "kite"):
+            p = write_doc(d, b + ".json", cfg(broker=b))
+            code, text, err = run(["--plan", PLAN, "--config", p, "--now", NOW, "--portfolio", "/nonexistent"])
+            self.assertEqual(code, 0, err)
+            texts.append(text)
+        self.assertEqual(texts[0], texts[1])
+        self.assertIn("Costs, round trip (Zerodha)", texts[1])
+
+
+class DhanCosts(unittest.TestCase):
+    def test_the_equity_example_is_sized_with_dhans_charges(self):
+        # 73 x 1227.80 in, 1215.35 out. Turnover 89,629.40 + 88,720.55 = 178,349.95 .
+        # brokerage 0.03 % is over the cap each leg: 20 + 20 = 40; STT 0.00025 x 88,720.55 = 22.18 -> 22;
+        # NSE 178,349.95 x 0.000030699 = 5.4752 -> 5.48 and IPFT x 0.000001 = 0.178 -> 0.18, exchange 5.66;
+        # SEBI 0.178 -> 0.18; GST 0.18 x (40 + 5.66 + 0.18) = 8.2512 -> 8.25; stamp 0.00003 x 89,629.40 = 2.69 -> 3;
+        # total 40 + 22 + 5.66 + 8.25 + 0.18 + 3 = 79.09. At the target (1240.25): turnover 180,167.65, STT
+        # 0.00025 x 90,538.25 = 22.63 -> 23, exchange 5.53 + 0.18, SEBI 0.18, GST 8.26, total 80.15.
+        # 74 shares would be 74 x 12.45 + 79.17 = 1,000.47: over Rs 1,000, so 73 still.
+        s = size.size_trade(the_plan(), cfg(broker="dhan"), today=TODAY)
+        self.assertEqual((s["qty"], s["bound_by"]), (73, "max loss"))
+        self.assertEqual((s["costs_at_stop"], s["max_loss"]), (79.09, 987.94))
+        self.assertEqual((s["costs_at_target"], s["gain_at_target"]), (80.15, 828.7))
+        o = size.bracket_order(s)
+        self.assertEqual(o["plan"]["costs_at_stop"], 79.09)
+
+    def test_the_equity_report_names_dhan(self):
+        d, p = dhan_cfg_file()
+        code, text, err = run(["--plan", PLAN, "--config", p, "--now", NOW, "--portfolio", "/nonexistent"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Costs, round trip (Dhan): Rs 79.09 if it exits at the stop, Rs 80.15 at the target.", text)
+        self.assertIn("Max loss at the stop: 73 x 12.45 + Rs 79.09 costs = Rs 987.94.", text)
+        self.assertNotIn("Zerodha", text)
+        # no broker key: today's line, to the byte
+        code, text, err = run(["--plan", PLAN, "--config", CFG, "--now", NOW, "--portfolio", "/nonexistent"])
+        self.assertIn("Costs, round trip (Zerodha): Rs 78.88 if it exits at the stop, Rs 79.94 at the target.", text)
+
+    def test_the_futures_report_names_dhan(self):
+        # 65 x 23,121.95 in, 23,040.30 out: brokerage 20 a leg (0.03 % of 1.5 million is over the cap): 40.00;
+        # STT 0.0005 x 1,497,619.50 = 748.8 -> 749; NSE 0.0000173 x 3,000,546.25 = 51.91, IPFT 3.00,
+        # SEBI 3.00; GST 0.18 x (40 + 54.91 + 3.00) = 17.62; stamp 0.00002 x 1,502,926.75 = 30.06 -> 30;
+        # total 40 + 749 + 54.91 + 17.62 + 3.00 + 30 = 894.53; at 23,203.60: 899.77
+        d, p = dhan_cfg_file(max_loss_per_trade_inr=EX.FUT_MAX_LOSS_LIMIT, allow_fno=True,
+                             margin_per_lot_inr={"NIFTY": EX.FUT_MARGIN_PER_LOT})
+        plan = write_doc(d, "plan.json", FUT_PLAN)
+        code, text, err = run(["--plan", plan, "--config", p, "--now", "2026-10-21 09:36",
+                               "--portfolio", os.path.join(d, "none.json")])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Costs, round trip (Dhan futures): Rs 894.53 at the stop, Rs 899.77 at the target.", text)
+        self.assertNotIn("Zerodha", text)
+
+    def test_the_options_report_names_dhan(self):
+        # 65 x 162.95 in, 123.35 out: turnover 18,609.50; brokerage 40; STT 0.0015 x 8,017.75 = 12.03 -> 12;
+        # NSE 6.52 + IPFT 0.09 = 6.61; SEBI 0.02; GST 0.18 x (40 + 6.61 + 0.02) = 8.39; stamp 0.00003 x 10,591.75
+        # = 0.32 -> 0; total 40 + 12 + 6.61 + 8.39 + 0.02 = 67.02; at 209.55: 77.37
+        d, p = dhan_cfg_file(max_loss_per_trade_inr=EX.FUT_MAX_LOSS_LIMIT, allow_fno=True)
+        plan = write_doc(d, "plan.json", OPT_PLAN)
+        code, text, err = run(["--plan", plan, "--config", p, "--now", "2026-10-21 09:36",
+                               "--portfolio", os.path.join(d, "none.json")])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Costs, round trip (Dhan options): Rs 67.02 at the stop, Rs 77.37 at the target.", text)
+        self.assertNotIn("Zerodha", text)

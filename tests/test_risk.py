@@ -735,3 +735,126 @@ class ReviewFixesP3(unittest.TestCase):
         r = one([o], fut_cfg(), now=FUT_NOW)["results"][0]
         self.assertEqual(r["verdict"], "BLOCK")
         self.assertIn("NFO", " ".join(r["reasons"]))
+
+
+def info_costs(r):
+    return " ".join(x for x in r["info"] if x.startswith("costs "))
+
+
+def square_off_reasons(r):
+    return [x for x in r["reasons"] if x.startswith("square_off:")]
+
+
+def dhan_fut(**over):
+    # a cheap contract (75 x 100) so Zerodha's 0.03 % brokerage is under its Rs 20 cap and the tables differ
+    o = {"symbol": "NIFTY26OCTFUT", "exchange": "NFO", "product": "MIS", "side": "buy", "qty": "75",
+         "type": "limit", "limit_price": "100.00", "time_in_force": "day", "order_class": "bracket",
+         "take_profit_limit_price": "102.00", "stop_loss_stop_price": "99.00", "instrument": "fut", "lot": 75,
+         "expiry": EX.FUT_EXPIRY,
+         "plan": {"entry": 100.0, "stop": 99.0, "target": 102.0, "instrument": "fut", "flat_by": "15:15",
+                  "date": EX.FUT_DATE}}
+    o.update(over)
+    return o
+
+
+class DhanRisk(unittest.TestCase):
+    def test_costs_use_the_configs_broker_rates(self):
+        # RELIANCE 73 x 1227.80 in, 1215.35 out, Dhan: brokerage 40, STT 22, NSE 5.48 + IPFT 0.18, SEBI 0.18,
+        # GST 8.25, stamp 3 = 79.09 (Zerodha 78.88); at 1240.25: 80.15 (Zerodha 79.94); max loss 73 x 12.45 + 79.09
+        r = one([rel()], cfg(broker="dhan", flat_by="15:05"))["results"][0]
+        self.assertIn("costs Rs 79.09 at the stop, Rs 80.15 at the target", info_costs(r))
+        self.assertEqual(r["max_loss"], 987.94)
+        z = one([rel()])["results"][0]
+        self.assertIn("costs Rs 78.88 at the stop, Rs 79.94 at the target", info_costs(z))
+        self.assertEqual(z["max_loss"], 987.73)
+
+    def test_dhan_futures_costs_are_a_flat_20_a_leg(self):
+        # 75 x 100 in, 99 out: turnover 14,925; brokerage 40; STT 0.0005 x 7,425 = 3.71 -> 4; NSE 0.26 + IPFT 0.01
+        # = 0.27 (exchange); SEBI 0.01; GST 0.18 x (40 + 0.27 + 0.01) = 7.25; stamp 0.00002 x 7,500 = 0.15 -> 0;
+        # total 51.53; at 102: 51.55. Max loss 75 x 1.00 + 51.53 = 126.53 (Zerodha: 9.62, max loss 84.62)
+        r = one([dhan_fut()], fut_cfg(broker="dhan"), now=FUT_NOW)["results"][0]
+        self.assertIn("costs Rs 51.53 at the stop, Rs 51.55 at the target", info_costs(r))
+        self.assertEqual(r["max_loss"], 126.53)
+        self.assertEqual(square_off_reasons(r), [])      # 15:15 is before Dhan's 15:25 F&O square-off
+        z = one([dhan_fut()], fut_cfg(), now=FUT_NOW)["results"][0]
+        self.assertIn("costs Rs 9.62 at the stop, Rs 9.71 at the target", info_costs(z))
+        self.assertEqual(z["max_loss"], 84.62)
+
+    def test_square_off_blocks_a_dhan_entry_whose_flat_by_is_not_before_15_10(self):
+        ctrl = one([rel()], cfg(broker="zerodha"))["results"][0]
+        self.assertEqual((ctrl["verdict"], square_off_reasons(ctrl)), ("PASS", []))
+        for fb in ("15:15", "15:10"):
+            r = one([rel()], cfg(broker="dhan", flat_by=fb))["results"][0]
+            self.assertEqual(r["verdict"], "BLOCK", fb)
+            sq = square_off_reasons(r)
+            self.assertEqual(len(sq), 1, (fb, r["reasons"]))
+            self.assertEqual(set(r["reasons"]) - set(ctrl["reasons"]), set(sq), fb)
+            for part in ("Dhan", "15:10", 'set "flat_by": "15:05"'):
+                self.assertIn(part, sq[0], fb)
+        # the fixture order's own plan says 15:15 and the plan wins over the config, so move the plan too
+        early = rel()
+        early["plan"] = dict(early["plan"], flat_by="15:05")
+        ok = one([early], cfg(broker="dhan", flat_by="15:05"))["results"][0]
+        self.assertEqual((ok["verdict"], square_off_reasons(ok)), (ctrl["verdict"], []))
+
+    def test_the_plans_flat_by_wins_over_the_configs(self):
+        late = rel()
+        late["plan"] = dict(late["plan"], flat_by="15:15")
+        r = one([late], cfg(broker="dhan", flat_by="15:05"))["results"][0]
+        self.assertEqual(r["verdict"], "BLOCK")
+        self.assertEqual(len(square_off_reasons(r)), 1, r["reasons"])
+        early = rel()
+        early["plan"] = dict(early["plan"], flat_by="15:05")
+        r = one([early], cfg(broker="dhan", flat_by="15:15"))["results"][0]
+        self.assertEqual((r["verdict"], square_off_reasons(r)), ("PASS", []))
+
+    def test_a_dhan_sell_that_closes_a_held_position_is_never_blocked(self):
+        pf = {"cash": 200000, "positions": [{"ticker": "RELIANCE", "shares": 73, "lots": []}]}
+        sell = {"symbol": "RELIANCE", "exchange": "NSE", "product": "MIS", "side": "sell", "qty": "73",
+                "type": "market", "time_in_force": "day"}
+        r = one([sell], cfg(broker="dhan", flat_by="15:15"), portfolio=pf)["results"][0]
+        self.assertEqual((r["kind"], r["verdict"], square_off_reasons(r)), ("exit", "PASS", []))
+        # the same config blocks the entry, so the pass above is the rule's exemption and not its absence
+        e = one([rel()], cfg(broker="dhan", flat_by="15:15"))["results"][0]
+        self.assertTrue(square_off_reasons(e))
+
+    def test_zerodha_with_the_shipped_defaults_never_gets_a_square_off_reason(self):
+        with open(CFG_PATH) as fh:
+            shipped = json.load(fh)
+        self.assertEqual((shipped["broker"], shipped["flat_by"]), ("zerodha", "15:15"))
+        runs = [one([rel()], cfg()),
+                one([dhan_fut()], fut_cfg(), now=FUT_NOW),
+                one([opt_order()], fut_cfg(), now=FUT_NOW)]
+        # and with a late flat_by on the plan itself (the plan wins): today zerodha had no such rule,
+        # exit.py only notes it, so bharat-risk must not start blocking zerodha
+        for fb in ("15:20", "15:30"):
+            late = rel()
+            late["plan"] = dict(late["plan"], flat_by=fb)
+            runs.append(one([late], cfg(broker="zerodha", flat_by=fb)))
+        for res in runs:
+            for r in res["results"]:
+                self.assertEqual(square_off_reasons(r), [], r["reasons"])
+        # anchor: the rule exists and fires for Dhan on the same equity entry
+        self.assertTrue(square_off_reasons(one([rel()], cfg(broker="dhan"))["results"][0]))
+
+
+class BrokerStringsAndFlatBy(unittest.TestCase):
+    def test_zerodha_never_gets_a_square_off_reason_whatever_flat_by_says(self):
+        base = one([rel()], cfg(broker="zerodha", flat_by="15:15"))["results"][0]
+        for fb in ("15:20", "15:30"):
+            r = one([rel()], cfg(broker="zerodha", flat_by=fb))["results"][0]
+            self.assertEqual(square_off_reasons(r), [], fb)
+            self.assertEqual((r["verdict"], r["reasons"]), (base["verdict"], base["reasons"]), fb)
+
+    def test_a_malformed_plan_flat_by_is_ignored_for_zerodha(self):
+        plain = one([rel()], cfg(broker="zerodha"))["results"][0]
+        bad = rel()
+        bad["plan"] = dict(bad["plan"], flat_by="3:15 pm")
+        r = one([bad], cfg(broker="zerodha"))["results"][0]
+        self.assertEqual((r["verdict"], r["reasons"]), (plain["verdict"], plain["reasons"]))
+
+    def test_an_unknown_broker_string_is_checked_as_zerodha(self):
+        z = one([rel()], cfg(broker="zerodha"))["results"][0]
+        k = one([rel()], {k: v for k, v in cfg(broker="kite").items()})["results"][0]
+        for key in ("verdict", "reasons", "max_loss", "info", "risk_per_share", "reward_risk"):
+            self.assertEqual(k[key], z[key], key)

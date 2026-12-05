@@ -452,3 +452,53 @@ class ReviewFixesP3(unittest.TestCase):
         self.assertAlmostEqual(p["iv"], EX.OPT_IV, delta=0.002)
         self.assertEqual(p["index_stop"], EX.FUT_INDEX_STOP)
         self.assertLess(abs(p["stop"] - EX.OPT_STOP), 2.0)
+
+
+class DhanSquareOff(unittest.TestCase):
+    setUp = Cli.setUp
+    tearDown = Cli.tearDown
+    write = Cli.write
+    plan = Cli.plan
+    entry_fut = Futures.entry_fut
+
+    def broker(self, name):
+        self.write(os.path.join("trader", "config.json"), {"broker": name} if name else {})
+
+    def test_a_dhan_equity_plan_is_warned_at_or_after_15_10(self):
+        self.write(os.path.join("trader", "entry.json"), ENTRY)
+        self.broker("dhan")
+        code, text, err = self.plan("--flat-by", "15:15")
+        self.assertEqual(code, 0, err)
+        self.assertIn("not before Dhan's 15:10 equity auto square-off: it may close you first", text)
+        code, text, _ = self.plan("--flat-by", "15:10")
+        self.assertIn("not before Dhan's 15:10 equity auto square-off: it may close you first", text)
+        code, text, _ = self.plan("--flat-by", "15:05")
+        self.assertEqual(code, 0)
+        self.assertNotIn("auto square-off", text)
+
+    def test_zerodha_keeps_its_strict_rule_and_wording(self):
+        self.write(os.path.join("trader", "entry.json"), ENTRY)
+        for name in (None, "zerodha"):
+            self.broker(name)
+            code, text, _ = self.plan("--flat-by", "15:15")
+            self.assertEqual(code, 0)
+            self.assertNotIn("auto square-off", text, name)
+            code, text, _ = self.plan("--flat-by", "15:25")
+            self.assertIn("after the broker's 15:20 MIS auto square-off: it may close you first", text, name)
+        # the Dhan note replaces it for a Dhan config on the same input, with no Zerodha wording
+        self.broker("dhan")
+        code, text, _ = self.plan("--flat-by", "15:25")
+        self.assertIn("Dhan", text)
+        self.assertNotIn("after the broker's 15:20 MIS auto square-off", text)
+
+    def test_a_dhan_futures_plan_is_judged_against_15_25(self):
+        self.entry_fut()
+        self.broker("dhan")
+        args = ["plan", "--now", "2026-10-21 09:36", "--stop", "or-mid", "--target", "1R", "--flat-by"]
+        code, text, err = run(exitp, args + ["15:22"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("auto square-off", text)            # 15:22 is before 15:25
+        code, text, err = run(exitp, args + ["15:25"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("not before Dhan's 15:25 F&O auto square-off: it may close you first", text)
+        self.assertNotIn("equity auto square-off", text)

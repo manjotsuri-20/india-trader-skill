@@ -7,13 +7,14 @@ description: >-
   for that one order. Paper by default: India's brokers have no paper
   accounts, so the paper ledger is trader/portfolio.json, filled at the next
   bar's open with Zerodha's charges taken out. Live, it sends the order to
-  Zerodha through a self-hosted Kite MCP server from the user's registered
-  static IP: the MIS entry first, then one SL-M stop once it fills (Zerodha
-  has no bracket orders). Claude's own Allow once / Deny card is the second
+  Zerodha through a self-hosted Kite MCP server, or to Dhan through Dhan's
+  official MCP (OAuth login), from the user's registered static IP: the MIS
+  or INTRADAY entry first, then one stop once it fills (neither broker has
+  bracket orders here). Claude's own Allow once / Deny card is the second
   yes. It also builds the flatten ticket that closes an open position by
   15:15 IST, before the broker's 15:20 square-off. Use when the user says
   "place it", "send the order", "buy it", "execute", "go live", "set up
-  Zerodha", "connect Kite", "close my position", "flatten", or after
+  Zerodha", "set up Dhan", "connect Kite", "close my position", "flatten", or after
   /bharat-risk passes an order.
 argument-hint: "[show | approve | flatten | log]"
 ---
@@ -152,6 +153,57 @@ at 150.00), and the ticket says so. A limit under 0.05 is refused: the lowest li
 The target is an alert (`/bharat-alerts`). Taking it is a new sell ticket
 (through bharat-risk and a new yes), after cancelling the open SL-M stop.
 
+## Live: Dhan (official Dhan MCP, OAuth)
+
+Dhan runs its own hosted MCP server at `https://mcp.dhan.co/mcp`. Nothing is
+cloned or built, there is no key file and nothing to type: the user logs in
+with Dhan in the browser. Going live is still the user's own decision, and
+Claude never sets `"paper": false`.
+
+1. **Set up.** `INDIA_TRADER_BROKER=dhan bash setup-trader.sh /Volumes/MySSD/trader`
+   installs the skills, sets `"broker": "dhan"` in `trader/config.json` with
+   `"paper": true` kept, runs `claude mcp add -s local --transport http dhan
+   https://mcp.dhan.co/mcp`, and writes `mcp__dhan__trading_agent_tool` into
+   `permissions.deny` (the paper guard) and `permissions.ask` in the trading
+   folder's `.claude/settings.json`.
+2. **Log in.** In Claude Code the user runs `/mcp` and authenticates with
+   Dhan in the browser. Dhan's server cannot leave out its order tool, so the
+   deny and ask rules above are the client-side limit. Never add an allow
+   rule for `mcp__dhan__trading_agent_tool`.
+3. **Static IP.** SEBI's rule applies to Dhan too: orders must come from a
+   static IP the user registered in Dhan's web profile (or `POST
+   /v2/ip/setIP`); another IP gets DH-905. Then the user sets
+   `"static_ip_registered": true`. Until then live tickets stay NOT READY.
+4. **Going live.** Only when the user says so, in their own words: set
+   `"paper": false`, and delete the `mcp__dhan__trading_agent_tool` line from
+   `permissions.deny`. The ask rule stays, so every call still shows
+   Claude's Allow once card.
+
+The three gates are the same as for Zerodha. The ticket sends the Dhan
+`trading_agent_tool` call with exactly the JSON it printed: `productType`
+INTRADAY, `validity` DAY, `securityId` and `tradingSymbol`, no
+`market_protection` (Dhan has none). Then, after the entry fills, ONE stop
+(`STOP_LOSS_MARKET`, or `STOP_LOSS` with a limit for options) with the FILLED
+quantity. The take-profit is an alert, never sent.
+
+**The securityId.** Dhan orders carry a `securityId`, not the symbol. If
+`trader/state/dhan-scrip-master.csv` exists (Dhan's compact scrip master,
+`https://images.dhan.co/api-data/api-scrip-master.csv`) the ticket fills the
+NSE equity id from it. Otherwise it prints `LOOK_UP_IN_SCRIP_MASTER` and the
+first step is to call Dhan's `search_agent_tool`, and check that the result's
+trading symbol equals the ticket's symbol exactly before placing: do not
+place the order if the trading symbol differs. For futures and options also
+verify the expiry, strike and right. Never use an id taken from another
+symbol's row.
+
+**Flatten on Dhan.** Dhan squares off intraday equity at 15:10 IST and F&O at
+15:25 IST, with a charge, so `flat_by` must be before that. `ticket.py
+flatten` builds the sell; live, read the held quantity with
+`portfolio_agent_tool` (read only), cancel the open stop FIRST with
+`trading_agent_tool` (Needs approval), or the stop and the sell could both
+fill, then place the flatten order, then `result`. An option is flattened
+with `--limit`, after reading the bid on Dhan.
+
 ## Steps: the entry
 
 1. `ticket.py show`. Only READY tickets go to the user. A ticket that is NOT
@@ -236,3 +288,4 @@ leaves Rs 1,10,318.75 of the Rs 2,00,000. Live, the same yes would be the
   (ask rules in the trading folder's .claude/settings.json). Never add an allow rule for an order tool.
 - No F&O, margin (MTF), short selling or MIS leverage unless the config allows it and the user confirms.
 - Broker keys live in the Kite server's key file (~/.config/kite-mcp-server/env), never in the chat.
+- Dhan has no key file: its MCP logs in by OAuth in the browser, and no token ever enters the chat or the repo.

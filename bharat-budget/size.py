@@ -192,15 +192,40 @@ def shares_for(inr, per_share):
     return u // p
 
 
-def costs_at(qty, buy, sell, segment=SEGMENT):
-    """Round-trip charges for qty units bought at buy and sold at sell (Rs)."""
-    return india.round_trip(segment, qty, buy, sell)["total"] if qty > 0 else 0.0
+def costs_at(qty, buy, sell, segment=SEGMENT, rates=None):
+    """Round-trip charges for qty units bought at buy and sold at sell (Rs); rates None is Zerodha's."""
+    return india.round_trip(segment, qty, buy, sell, rates=rates)["total"] if qty > 0 else 0.0
 
 
-def shares_after_costs(max_loss, risk, entry, stop):
+def _broker_rates(c):
+    """The config's broker charge table; a broker this pack does not know is a SizeError."""
+    try:
+        return india.rates_for(c.get("broker"))
+    except ValueError:
+        return india.rates_for("zerodha")
+
+
+def _broker_label(broker):
+    """The broker's display name; a broker this pack does not know is labelled Zerodha."""
+    try:
+        return india.broker_name(broker)
+    except ValueError:
+        return india.broker_name("zerodha")
+
+
+def _costs_for(c):
+    """costs_at bound to the config's broker."""
+    rates = _broker_rates(c)
+
+    def costs(qty, buy, sell, segment=SEGMENT):
+        return costs_at(qty, buy, sell, segment, rates)
+    return costs
+
+
+def shares_after_costs(max_loss, risk, entry, stop, rates=None):
     """The most whole shares whose loss at the stop, costs included, fits max_loss."""
     q = shares_for(max_loss, risk)
-    while q > 0 and q * risk + costs_at(q, entry, stop) > max_loss + EPS:
+    while q > 0 and q * risk + costs_at(q, entry, stop, SEGMENT, rates) > max_loss + EPS:
         q -= 1
     return q
 
@@ -231,6 +256,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     today  IST date (YYYY-MM-DD); a plan for another day is refused"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
+    costs_at = _costs_for(c)
     if not isinstance(plan, dict):
         raise SizeError("the plan is not a JSON object")
     sym = str(plan.get("symbol") or "").strip().upper()
@@ -297,7 +323,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     limits = []
     max_loss = _f(c.get("max_loss_per_trade_inr"))
     if max_loss:
-        q = shares_after_costs(max_loss, risk, ref, stop)
+        q = shares_after_costs(max_loss, risk, ref, stop, _broker_rates(c))
         limits.append({"name": "max loss", "inr": max_loss, "per": risk, "shares": q,
                        "how": "%s incl. costs: %d x %s + %s costs = %s" % (
                            money(max_loss), q, _price(risk), money(costs_at(q, ref, stop)),
@@ -357,6 +383,7 @@ def size_futures(plan, c, sym, budget, limit, cash, entry_plan, stop, target):
     """Index futures: whole lots. Limits: max loss (lots x lot x risk + futures costs at the stop),
     margin ((cash - buffer) / margin_per_lot_inr[symbol], never guessed), max_lots, and
     max_fut_notional_inr if you set one. No position cap: a futures lot is worth far more than its margin."""
+    costs_at = _costs_for(c)
     if not c.get("allow_fno"):
         raise SizeError("futures are off: set \"allow_fno\": true in trader/config.json to size %s futures "
                         "(F&O can lose more than the margin)" % sym)
@@ -459,6 +486,7 @@ def size_options(plan, c, sym, budget, limit, cash, entry_plan, stop, target):
     """Index options, bought: whole lots, the premium paid in full from cash (no margin, no leverage).
     Limits: max loss (lots x lot x (premium - premium stop) + option costs at the stop), cash after the buffer,
     max_premium_inr if you set one, max_lots. Always a limit order at the premium (or --limit)."""
+    costs_at = _costs_for(c)
     if not c.get("allow_fno"):
         raise SizeError("options are off: set \"allow_fno\": true in trader/config.json to size %s options "
                         "(a bought option can lose all of its premium in hours)" % sym)
@@ -586,7 +614,7 @@ def bracket_order(s):
     return o
 
 
-def fut_report(s, order, notes=()):
+def fut_report(s, order, notes=(), broker=None):
     lines = ["%s futures buy (%s, expires %s, lot %d), %s, entry %s%s" % (
         s["symbol"], s["contract"], s["expiry"], s["lot"], SETUP_WORDS.get(s["setup"], s["setup"] or "setup"),
         _price(s["entry_plan"]), (" at " + s["entry_time"]) if s["entry_time"] else "")]
@@ -609,7 +637,7 @@ def fut_report(s, order, notes=()):
         return "\n".join(lines)
     lines.append("Size: %d lot%s of %s = %d units, %s notional, %s margin blocked (MIS = NRML for F&O)." % (
         s["lots"], "" if s["lots"] == 1 else "s", s["contract"], s["qty"], money(s["value"]), money(s["margin"])))
-    lines.append("Costs, round trip (Zerodha futures): %s at the stop, %s at the target." % (
+    lines.append("Costs, round trip (%s futures): %s at the stop, %s at the target." % (_broker_label(broker),
         money(s["costs_at_stop"]), money(s["costs_at_target"])))
     lines.append("Max loss at the stop: %d x %s + %s costs = %s. At the target, after costs: %s." % (
         s["qty"], _price(s["risk_per_share"]), money(s["costs_at_stop"]), money(s["max_loss"]),
@@ -625,7 +653,7 @@ def fut_report(s, order, notes=()):
     return "\n".join(lines)
 
 
-def opt_report(s, order, notes=()):
+def opt_report(s, order, notes=(), broker=None):
     lines = ["%s option buy: %s (%s %g, expires %s, lot %d), %s on the index, premium %s%s" % (
         s["symbol"], s["contract"], "call" if s["right"] == "CE" else "put", s["strike"], s["expiry"], s["lot"],
         SETUP_WORDS.get(s["setup"], s["setup"] or "setup"), _price(s["entry"]),
@@ -646,7 +674,7 @@ def opt_report(s, order, notes=()):
         return "\n".join(lines)
     lines.append("Size: %d lot%s of %s = %d units, %s of premium, paid in full (no margin)." % (
         s["lots"], "" if s["lots"] == 1 else "s", s["contract"], s["qty"], money(s["value"])))
-    lines.append("Costs, round trip (Zerodha options): %s at the stop, %s at the target." % (
+    lines.append("Costs, round trip (%s options): %s at the stop, %s at the target." % (_broker_label(broker),
         money(s["costs_at_stop"]), money(s["costs_at_target"])))
     lines.append("Max loss at the stop: %d x %s + %s costs = %s. At the target, after costs: %s." % (
         s["qty"], _price(s["risk_per_share"]), money(s["costs_at_stop"]), money(s["max_loss"]),
@@ -661,11 +689,11 @@ def opt_report(s, order, notes=()):
     return "\n".join(lines)
 
 
-def plan_report(s, order, notes=()):
+def plan_report(s, order, notes=(), broker=None):
     if s.get("instrument") == "fut":
-        return fut_report(s, order, notes)
+        return fut_report(s, order, notes, broker)
     if s.get("instrument") == "opt":
-        return opt_report(s, order, notes)
+        return opt_report(s, order, notes, broker)
     lines = []
     setup = SETUP_WORDS.get(s["setup"], s["setup"] or "setup")
     lines.append("%s buy, %s, entry %s%s" % (s["symbol"], setup, _price(s["entry_plan"]),
@@ -692,7 +720,7 @@ def plan_report(s, order, notes=()):
         return "\n".join(lines)
     lines.append("Size: %d shares of %s = %s at %s (MIS, intraday)." % (
         s["qty"], s["symbol"], money(s["value"]), _price(s["entry"])))
-    lines.append("Costs, round trip (Zerodha): %s if it exits at the stop, %s at the target." % (
+    lines.append("Costs, round trip (%s): %s if it exits at the stop, %s at the target." % (_broker_label(broker),
         money(s["costs_at_stop"]), money(s["costs_at_target"])))
     lines.append("Max loss at the stop: %d x %s + %s costs = %s. At the target, after costs: %s." % (
         s["qty"], _price(s["risk_per_share"]), money(s["costs_at_stop"]), money(s["max_loss"]),
@@ -771,7 +799,7 @@ def run_plan(a, cfg):
     if a.json:
         print(json.dumps({"sizing": s, "orders": [order] if order else [], "notes": notes}, indent=2))
     else:
-        print(plan_report(s, order, notes))
+        print(plan_report(s, order, notes, cfg.get("broker")))
         if order and a.write:
             print("Wrote 1 proposed bracket order to %s" % a.write)
     return 0 if order else 1

@@ -212,9 +212,9 @@ def money(x):
     return india.inr(x)
 
 
-def costs(qty, buy, sell, segment="eq_intraday"):
-    """Round-trip Zerodha charges for qty shares or units (Rs)."""
-    return india.round_trip(segment, qty, buy, sell)["total"] if qty and qty > 0 else 0.0
+def costs(qty, buy, sell, segment="eq_intraday", rates=None):
+    """Round-trip charges for qty shares or units (Rs); rates None is Zerodha's table."""
+    return india.round_trip(segment, qty, buy, sell, rates=rates)["total"] if qty and qty > 0 else 0.0
 
 
 def next_contract(name):
@@ -298,6 +298,14 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     bands        {SYM: {"band": pct, "prev_close": price}} for the price-band check"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
+    try:
+        rates = india.rates_for(c.get("broker"))
+        broker_label = india.broker_name(c.get("broker"))
+        is_dhan = india.BROKER_NAMES[india._broker_key(c.get("broker"))] == "Dhan"
+    except ValueError:
+        rates = india.rates_for("zerodha")
+        broker_label = india.broker_name("zerodha")
+        is_dhan = False
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
     now_utc = now or parse_now(None)
     now_ist = to_local(now_utc)
@@ -669,7 +677,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_c = int(round(abs(ref - stop) * 100))
                     risk_ps = risk_c / 100.0
                     shares = q if q is not None else ((value or 0) / ref)
-                    cost_stop = costs(shares, ref, stop, seg) if long else costs(shares, stop, ref, seg)
+                    cost_stop = costs(shares, ref, stop, seg, rates) if long else costs(shares, stop, ref, seg, rates)
                     max_loss = round(shares * risk_ps + cost_stop, 2)
                     cap = _f(c.get("max_loss_per_trade_inr"))
                     if cap and max_loss > cap + CENT:
@@ -687,7 +695,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                 later.append("reward:risk: %.2f (target %s, entry %s, stop %s) is under your "
                                              "minimum %s" % (rr, _p(target), _p(ref), _p(stop), _num(min_rr)))
                             reward = shares * abs(target - ref)
-                            cost_t = costs(shares, ref, target, seg) if long else costs(shares, target, ref, seg)
+                            cost_t = costs(shares, ref, target, seg, rates) if long else costs(shares, target, ref, seg, rates)
                             share = _f(c.get("max_cost_share"))
                             info.append("costs %s at the stop, %s at the target (%.0f%% of the %s reward)"
                                         % (money(cost_stop), money(cost_t), 100.0 * cost_t / reward if reward else 0,
@@ -704,7 +712,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if opt and opt_share and ref:   # against the premium paid: needs no stop and no target
                 n = q if q is not None else ((value or 0) / ref)
                 paid = n * ref
-                cost_in = costs(n, ref, ref, seg) if paid > 0 else 0
+                cost_in = costs(n, ref, ref, seg, rates) if paid > 0 else 0
                 if paid > 0 and cost_in > opt_share * paid + CENT:
                     later.append("costs: %s round-trip costs are %.0f%% of the %s premium paid, over your "
                                  "%.0f%% max_option_cost_share: the flat Rs 20 an order eats a cheap option; "
@@ -722,6 +730,16 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
             later.extend(win_reasons)
+            flat_t = sq_t = None
+            if is_dhan:
+                flat_t = hhmm(plan.get("flat_by") or c.get("flat_by"), "flat_by")
+                sq_t = india.square_off_for(c.get("broker"), seg)
+            if flat_t is not None and flat_t >= sq_t:
+                later.append("square_off: flat_by %s is not before %s's %s auto square-off: it may close you "
+                             "before your plan does: set \"flat_by\": \"%s\" in trader/config.json"
+                             % (flat_t.strftime("%H:%M"), broker_label, sq_t.strftime("%H:%M"),
+                                (datetime.datetime.combine(datetime.date(2000, 1, 1), sq_t)
+                                 - datetime.timedelta(minutes=5)).strftime("%H:%M")))
             b = bands.get(sym) or {}
             if long and not fno and not (_f(b.get("band")) and _f(b.get("prev_close"))):
                 warns.append("band: no price band known for %s, so the band check is off (bharat-entry --band, or "

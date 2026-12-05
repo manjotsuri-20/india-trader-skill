@@ -209,6 +209,55 @@ RATES = {
             "exchange_pct": 0.0003503, "ipft_pct": 0.000005, "sebi_pct": 0.000001,
             "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
 }
+
+# Dhan, NSE, from dhan.co/pricing (retail). Equity intraday: Rs 20 or 0.03 %
+# per executed order, whichever is lower. F&O: flat Rs 20 per executed order
+# (brokerage_pct None). Exchange pass-throughs for F&O are the same fractions
+# as the table above.
+DHAN_RATES = {
+    "checked": "2026-12-05",
+    "eq_intraday": {"brokerage_pct": 0.0003, "brokerage_cap": 20.0, "stt_sell_pct": 0.00025,
+                    "exchange_pct": 0.000030699, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+                    "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+    "fut": {"brokerage_pct": None, "brokerage_cap": 20.0, "stt_sell_pct": 0.0005,
+            "exchange_pct": 0.0000173, "ipft_pct": 0.000001, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00002, "gst_pct": 0.18},
+    "opt": {"brokerage_pct": None, "brokerage_cap": 20.0, "stt_sell_pct": 0.0015,
+            "exchange_pct": 0.0003503, "ipft_pct": 0.000005, "sebi_pct": 0.000001,
+            "stamp_buy_pct": 0.00003, "gst_pct": 0.18},
+}
+BROKERS = ("zerodha", "dhan")
+BROKER_RATES = {"zerodha": RATES, "dhan": DHAN_RATES}
+BROKER_NAMES = {"zerodha": "Zerodha", "dhan": "Dhan"}
+# Each broker's intraday auto square-off by segment (SQUARE_OFF above stays Zerodha's 15:20).
+BROKER_SQUARE_OFF = {
+    "zerodha": {"eq_intraday": time(15, 20), "fut": time(15, 20), "opt": time(15, 20)},
+    "dhan": {"eq_intraday": time(15, 10), "fut": time(15, 25), "opt": time(15, 25)},
+}
+
+
+def _broker_key(broker):
+    key = str(broker or "zerodha").strip().lower()
+    if key not in BROKERS:
+        raise ValueError("unknown broker %r: use one of %s" % (broker, ", ".join(BROKERS)))
+    return key
+
+
+def rates_for(broker):
+    """The charge table for a broker name (None or "" is zerodha); ValueError for any other."""
+    return BROKER_RATES[_broker_key(broker)]
+
+
+def broker_name(broker):
+    """The display name for a broker name, same fallback and error rule as rates_for."""
+    return BROKER_NAMES[_broker_key(broker)]
+
+
+def square_off_for(broker, segment):
+    """The broker's intraday auto square-off time for eq_intraday, fut or opt."""
+    return BROKER_SQUARE_OFF[_broker_key(broker)][segment]
+
+
 COST_KEYS = ("brokerage", "stt", "exchange", "sebi", "stamp", "gst", "total")
 
 

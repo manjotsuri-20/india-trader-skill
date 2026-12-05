@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -185,6 +186,69 @@ class Repo(unittest.TestCase):
         self.assertIs(cfg["paper"], True)
         self.assertIs(cfg.get("allow_fno", False), False)
         self.assertEqual(cfg["mis_leverage"], 1)
+
+
+OLD_SAFETY_LINES = [
+    "- Education and tooling, not financial advice, and not from a SEBI-registered adviser. A PASS is a rules check, not a recommendation.",
+    "- Paper trading by default (`\"paper\": true`). Going live is the user's own decision, in their own config.",
+    "- Nothing in this pack places an order except bharat-broker, and only when all three hold: bharat-risk",
+    "  passed that exact order today, the user typed an explicit yes for that one order in the chat, and the",
+    "  user clicked Allow once on Claude's own card because the order tool is set to \"Needs approval\"",
+    "  (ask rules in the trading folder's .claude/settings.json). Never add an allow rule for an order tool.",
+    "- No F&O, margin (MTF), short selling or MIS leverage unless the config allows it and the user confirms.",
+    "- Broker keys live in the Kite server's key file (~/.config/kite-mcp-server/env), never in the chat.",
+]
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+        return fh.read()
+
+
+class DhanDocs(unittest.TestCase):
+    def test_broker_skill_documents_dhan_and_keeps_the_safety_block(self):
+        fm, text = frontmatter(os.path.join(ROOT, "bharat-broker", "SKILL.md"))
+        self.assertIn("Dhan", fm)
+        self.assertGreater(len(fm), 200)
+        self.assertIn("\n## Live: Dhan (official Dhan MCP, OAuth)\n", text)
+        for words in ("https://mcp.dhan.co/mcp", "mcp__dhan__trading_agent_tool", "/mcp"):
+            self.assertIn(words, text)
+        for line in OLD_SAFETY_LINES:
+            self.assertIn(line, text.splitlines())
+        safety = text.split("\n## Safety\n", 1)[1]
+        low = " ".join(safety.lower().split())
+        for words in ("dhan", "no key file", "oauth", "browser", "no token"):
+            self.assertIn(words, low)
+
+    def test_readme_has_a_dhan_setup_after_the_zerodha_one(self):
+        readme = read("README.md")
+        self.assertIn("### Live trading setup (Dhan)", readme)
+        z, d = readme.index("### Live trading setup (Zerodha)"), readme.index("### Live trading setup (Dhan)")
+        self.assertLess(z, d)
+        rest = readme[d + 1:]
+        section = rest[:rest.find("\n## ")] if "\n## " in rest else rest
+        self.assertIn("INDIA_TRADER_BROKER=dhan", section)
+        row = next(x for x in readme.splitlines() if x.startswith("| `/bharat-broker`"))
+        self.assertIn("Zerodha", row)
+        self.assertIn("Dhan", row)
+        para = readme[readme.index("**Costs and taxes change.**"):].split("\n\n", 1)[0]
+        self.assertIn("Dhan", para)
+
+    def test_budget_and_risk_skills_name_both_brokers_charges(self):
+        for skill in ("bharat-budget", "bharat-risk"):
+            lines = read(skill, "SKILL.md").splitlines()
+            self.assertTrue(any("Zerodha" in x and "Dhan" in x for x in lines), skill)
+
+    def test_gitignore_keeps_dhan_secrets_out_and_the_example_config_is_untouched(self):
+        lines = read(".gitignore").splitlines()
+        self.assertIn("dhan.env", lines)
+        self.assertIn("*.token", lines)
+        with open(os.path.join(ROOT, "bharat-budget", "config.example.json"), "rb") as fh:
+            raw = fh.read()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "e7fc287b045e20a994a598bb550a84fd6b5d8d2dece19d28f2827db37043caa2")
+        cfg = json.loads(raw)
+        self.assertEqual((cfg["broker"], cfg["paper"]), ("zerodha", True))
 
 
 if __name__ == "__main__":

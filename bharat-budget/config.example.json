@@ -16,7 +16,7 @@
   "no_entries_after": "14:45",
   "flat_by": "15:15",
   "mis_leverage": 1,
-  "broker": "zerodha",
+  "broker": "dhan",
   "paper": true,
   "blocked": [],
   "allow_fno": false,
