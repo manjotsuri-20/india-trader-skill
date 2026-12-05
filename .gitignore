@@ -1,0 +1,17 @@
+# local state and scratch
+trader/
+docs/
+.superpowers/
+.claude/
+.claude/settings.local.json
+.DS_Store
+
+# python
+__pycache__/
+*.pyc
+
+# keys and local connector config, never tracked
+.env
+.mcp.json
+kite-mcp-server.env
+claude_desktop_config.json

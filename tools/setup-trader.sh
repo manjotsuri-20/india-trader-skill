@@ -62,7 +62,7 @@ echo "== 3. The India Trader skills, installed for this folder"
 if [ -d india-trader-skill ]; then
   git -C india-trader-skill pull -q --ff-only || echo "   (could not update india-trader-skill; using the copy you have)"
 else
-  git clone https://github.com/nawed1111/india-trader-skill
+  git clone https://github.com/manjotsuri-20/india-trader-skill
 fi
 cp -R india-trader-skill/bharat-* .claude/skills/
 [ -f trader/config.json ] || cp india-trader-skill/bharat-budget/config.example.json trader/config.json

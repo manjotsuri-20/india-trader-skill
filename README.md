@@ -19,7 +19,9 @@ small.
 And no trade goes through until you say yes. Nothing in this pack can place
 an order on its own. Paper trading on a local ledger is the default.
 
-This is the India port of the Day Trader skill by Jake Schincariol
+This is Manjot Singh Suri's repo, carried on from the India port by Nawed
+Anjum ([github.com/nawed1111/india-trader-skill](https://github.com/nawed1111/india-trader-skill),
+MIT) of the Day Trader skill by Jake Schincariol
 ([github.com/Jakeschincariol/day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill),
 MIT). The method and most of the code come from there; the market, the data,
 the clock, the costs and the broker are India's.
@@ -29,7 +31,7 @@ the clock, the costs and the broker are India's.
 Paste this into Claude:
 
 ```
-https://github.com/nawed1111/india-trader-skill
+https://github.com/manjotsuri-20/india-trader-skill
 
 install skill
 ```
@@ -37,7 +39,7 @@ install skill
 Or as a plugin, in Claude Code:
 
 ```
-/plugin marketplace add nawed1111/india-trader-skill
+/plugin marketplace add manjotsuri-20/india-trader-skill
 /plugin install india-trader-skill@india-trader-skill
 ```
 
@@ -45,7 +47,7 @@ Installed as a plugin they show up as `/india-trader-skill:bharat-scanner`
 and so on. Copy the folders instead if you want plain `/bharat-scanner`:
 
 ```bash
-git clone https://github.com/nawed1111/india-trader-skill.git
+git clone https://github.com/manjotsuri-20/india-trader-skill.git
 cp -r india-trader-skill/bharat-* ~/.claude/skills/
 ```
 
@@ -61,7 +63,7 @@ sets everything up in a folder of your choice, an external SSD included
 (macOS or Linux; it needs git, Go 1.21+ and Python 3):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nawed1111/india-trader-skill/main/tools/setup-trader.sh -o setup-trader.sh
+curl -fsSL https://raw.githubusercontent.com/manjotsuri-20/india-trader-skill/main/tools/setup-trader.sh -o setup-trader.sh
 ```
 
 ```bash
