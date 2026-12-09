@@ -18,6 +18,8 @@ python3 -m unittest discover -s tests -p test_entry.py -v        # one skill's t
 python3 -m unittest discover -s tests -p test_entry.py -k name_part  # one test (3.7+ -k)
 python3 tools/sync_india.py                       # copy india/india.py into every bharat-*/india.py
 python3 tools/probe.py [--p2|--p3]                # dev only: refetch raw fixtures into tests/fixtures/p*/
+python3 tools/dashboard.py [--port 8765]          # browser dashboard: shows trader/*.json, runs the tools from buttons
+                                                  # (allowlist in COMMANDS; never bharat-broker), loopback only
 ```
 
 Tools run from the project root and read/write a local `trader/` folder

@@ -367,6 +367,7 @@ python3 bharat-entry/entry.py check NIFTY --instrument fut             # index s
 python3 bharat-entry/entry.py check NIFTY --instrument opt --right CE  # index signal, the ATM call and its premium
 python3 bharat-analyst/results.py RELIANCE                             # quarters, margins, growth
 python3 bharat-insider/insider.py new                                  # insider trades, deals, FII/DII
+python3 tools/dashboard.py                                             # browser dashboard at 127.0.0.1:8765: trader/ files, buttons for the tools above
 ```
 
 ```bash

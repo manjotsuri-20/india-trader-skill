@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trader dashboard (NSE intraday)</title>
+<style>
+  :root { --bg:#0f1419; --card:#171d24; --card2:#1c232b; --line:#2a333d; --fg:#e6edf3; --dim:#9aa7b4;
+          --ok:#3fb950; --warn:#d29922; --bad:#f85149; --live:#ff5c5c; --accent:#58a6ff; --hdr:52px; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  code, pre, .mono { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center; padding:0 20px; min-height:var(--hdr);
+           border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:var(--dim); font-size:12px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--dim); margin-right:6px; }
+  .dot.up { background:var(--ok); } .dot.down { background:var(--bad); }
+  #status.down { color:var(--bad); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .badge.paper, .badge.ok { background:#1f3d2a; color:var(--ok); }
+  .badge.live, .badge.err { background:#4a1d1d; color:var(--live); }
+  .badge.stale { background:#3d3215; color:var(--warn); }
+  .badge.none { background:#262d35; color:var(--dim); }
+  .steps { display:flex; gap:0; padding:14px 20px 4px; max-width:1500px; margin:0 auto; overflow-x:auto; }
+  .step { flex:1 1 0; min-width:120px; position:relative; padding:0 8px 0 0; cursor:pointer; }
+  .step::before { content:""; position:absolute; left:34px; right:0; top:15px; height:2px; background:var(--line); }
+  .step:last-child::before { display:none; }
+  .stepnum { position:relative; z-index:1; width:32px; height:32px; border-radius:50%; background:var(--card2);
+         border:2px solid var(--line); display:flex; align-items:center; justify-content:center; font-weight:700; }
+  .step.ok .stepnum { border-color:var(--ok); color:var(--ok); } .step.ok::before { background:var(--ok); }
+  .step.stale .stepnum { border-color:var(--warn); color:var(--warn); }
+  .step.err .stepnum { border-color:var(--bad); color:var(--bad); }
+  .step b { display:block; margin-top:4px; text-transform:capitalize; }
+  .step small { display:block; color:var(--dim); font-size:11px; line-height:1.3; max-width:170px; overflow:hidden;
+                text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .layout { display:grid; grid-template-columns:330px minmax(0,1fr); gap:18px; padding:14px 20px 30px;
+            max-width:1500px; margin:0 auto; align-items:start; }
+  aside#run { position:sticky; top:calc(var(--hdr) + 10px); max-height:calc(100vh - var(--hdr) - 20px); overflow:auto;
+              background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  aside h2 { font-size:15px; margin:0 0 6px; }
+  aside h3 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:12px 0 4px; }
+  .cmd { padding:6px 0 8px; border-top:1px solid var(--line); }
+  .cmd .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .cmd label { font-size:11px; color:var(--dim); display:flex; flex-direction:column; gap:2px; }
+  .cmd label.chk { flex-direction:row; align-items:center; gap:4px; }
+  .cmd .about { font-size:11px; color:var(--dim); margin:3px 0 0; }
+  .cmd code { display:block; font-size:11px; color:var(--dim); margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  input[type=text], select { background:#0b0f13; color:var(--fg); border:1px solid var(--line); border-radius:5px;
+                             padding:4px 6px; font:inherit; font-size:13px; max-width:150px; }
+  input[type=text] { width:120px; }
+  button { background:#1f6feb; color:#fff; border:0; border-radius:5px; padding:5px 12px; font:inherit; font-size:13px;
+           cursor:pointer; }
+  button:disabled { background:#2a333d; color:var(--dim); cursor:not-allowed; }
+  button.stop { background:#b62324; }
+  button.ghost { background:#262d35; color:var(--fg); padding:3px 9px; font-size:12px; }
+  main { min-width:0; }
+  .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--line); border-radius:8px;
+          padding:12px 16px; margin-bottom:14px; }
+  .card.ok { border-left-color:var(--ok); } .card.stale { border-left-color:var(--warn); }
+  .card.err { border-left-color:var(--bad); } .card.none { border-left-color:#3a444f; }
+  .card h2 { font-size:15px; margin:0 0 4px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .card .meta { color:var(--dim); font-size:12px; }
+  .card .summary { margin:8px 0 6px; font-size:14px; }
+  .card .summary.stale { color:var(--warn); } .card .summary.err { color:var(--bad); }
+  .card .summary.none { color:var(--dim); }
+  .tiles { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+  .tile { background:var(--card2); border:1px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer;
+          min-width:110px; }
+  .tile.on { border-color:var(--accent); background:#16283d; }
+  .tile b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .tile span { font-size:11px; color:var(--dim); }
+  table { border-collapse:collapse; width:100%; margin-top:8px; font-size:13px; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  tbody tr:nth-child(even) { background:#1a2129; }
+  th { color:var(--dim); font-weight:600; cursor:pointer; user-select:none; position:sticky; top:0; background:var(--card); }
+  th[data-sort]:hover { color:var(--accent); } th.sorted { color:var(--accent); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .kv { display:grid; grid-template-columns:max-content 1fr; gap:3px 16px; margin-top:8px; font-size:13px; }
+  .kv div:nth-child(odd) { color:var(--dim); }
+  .bar { height:12px; background:#262d35; border-radius:6px; overflow:hidden; margin:6px 0 4px; display:flex; }
+  .bar span { height:100%; display:block; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+  details { margin-top:8px; } summary { cursor:pointer; color:var(--dim); font-size:12px; }
+  pre { background:#0b0f13; padding:10px; border-radius:6px; overflow:auto; max-height:360px; font-size:12px; margin:0; }
+  .wrap { white-space:normal; }
+  .scroll { max-height:420px; overflow:auto; }
+  .filter { margin:6px 0 0; }
+  .console { position:sticky; bottom:0; z-index:4; background:var(--card); border:1px solid var(--line);
+             border-radius:8px; padding:10px 14px; box-shadow:0 -6px 14px rgba(0,0,0,.35); }
+  .chead { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin-bottom:6px; }
+  .chead code { font-size:12px; color:var(--dim); white-space:pre-wrap; overflow-wrap:anywhere; flex:1 1 200px; }
+  .chip { padding:2px 10px; border-radius:10px; font-size:12px; font-weight:600; background:#262d35; color:var(--dim); }
+  .chip.running { background:#16283d; color:var(--accent); }
+  .chip.running::before { content:""; display:inline-block; width:9px; height:9px; margin-right:6px; border-radius:50%;
+                          border:2px solid var(--accent); border-right-color:transparent; vertical-align:-1px;
+                          animation:spin .8s linear infinite; }
+  .chip.done { background:#1f3d2a; color:var(--ok); }
+  .chip.failed, .chip.refused { background:#4a1d1d; color:var(--bad); }
+  .chip.stopped, .chip.timedout { background:#3d3215; color:var(--warn); }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #cout { height:200px; max-height:34vh; white-space:pre-wrap; word-break:break-word; }
+  .fold { margin-left:auto; background:none; border:1px solid var(--line); color:var(--dim); border-radius:6px;
+          padding:2px 8px; font-size:12px; cursor:pointer; }
+  .console.folded #cout, .console.folded .hist { display:none; }
+  .hist { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px; font-size:12px; color:var(--dim); }
+  .hist button.cur { outline:2px solid var(--accent); }
+  footer { color:var(--dim); font-size:12px; padding:16px 20px; border-top:1px solid var(--line); }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns:1fr; }
+    aside#run { position:static; max-height:none; }
+    header { position:static; }
+    .console { position:sticky; bottom:0; }
+    #cout { height:150px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Trader dashboard</h1>
+  <span id="mode" class="badge none">reading config</span>
+  <span id="status" class="meta"><i id="dot" class="dot"></i><span id="statustext">connecting</span></span>
+  <span id="polltime" class="meta"></span>
+  <span id="dir" class="meta"></span>
+</header>
+<nav class="steps" id="steps"></nav>
+<div class="layout">
+  <aside id="run">
+    <h2>Run</h2>
+    <div class="meta" style="color:var(--dim);font-size:12px">Each button runs one command of the pipeline on this machine.
+      Nothing here places an order.</div>
+    <div id="runpanel">loading commands</div>
+  </aside>
+  <main>
+    <div id="cards"></div>
+    <section class="console" id="console">
+      <div class="chead">
+        <b>Console</b><span id="chip" class="chip">idle</span><code id="ccmd">no job yet</code>
+        <span id="celapsed" class="meta" style="color:var(--dim);font-size:12px"></span>
+        <button id="stopbtn" class="stop" hidden onclick="stopJob()">Stop</button>
+        <button id="foldbtn" class="fold" onclick="foldConsole()" title="hide or show the output">hide</button>
+      </div>
+      <pre id="cout"></pre>
+      <div class="hist"><b>History</b><span id="hist">none yet</span></div>
+    </section>
+  </main>
+</div>
+<footer>
+  Education and tooling, not financial advice, and not from a SEBI-registered adviser. A chart that matched a rule
+  is not a stock to buy, a PASS is a rules check, not a recommendation, and nothing on this page places an order.
+  Paper trading by default. This page reads your local trader folder every few seconds and writes only when you
+  press Run.
+</footer>
+<script>
+"use strict";
+var TOKEN = "__DASHBOARD_TOKEN__";
+var POLL_MS = 3000;
+var MARK = "... earlier output dropped ...";
+var sortState = {};        // table id -> {key, dir}
+var openRaw = {};          // card key -> raw JSON open
+var lastState = null;
+var lastBody = null;        // the last JSON text: an unchanged answer is not re-rendered, so scroll positions hold
+var wlSetup = "", wlText = "";   // watchlist filters
+var commands = [], inputs = {}, busy = false;
+var cur = {id: null, next: 0, lines: [], pinned: false, startedAt: null};
+var jobTimer = null, follow = true;
+
+var TITLES = {config:"Config (your rules)", watchlist:"Watchlist (bharat-scanner)", entry:"Entry (bharat-entry)",
+  plan:"Plan: stop and target (bharat-exit)", timemachine:"Time machine (bharat-timemachine)",
+  orders:"Proposed orders (bharat-budget)", risk:"Risk verdicts (bharat-risk)", broker:"Broker log (bharat-broker)",
+  portfolio:"Portfolio (paper ledger)", prices:"Prices (bharat-alerts)", alerts:"Alert rules (bharat-alerts)"};
+var STEPS = [["scanner","watchlist"], ["entry","entry"], ["exit","plan"], ["time machine","timemachine"],
+  ["budget","orders"], ["risk","risk"], ["broker","broker"]];
+var SETUPS = {breakout_20d:"20-day closing-high breakout", bull_flag:"bull flag", reclaim_ma20:"reclaimed the 20-day average",
+  oversold:"oversold (RSI under 30)", oversold_bounce:"oversold bounce", orb:"opening-range breakout"};
+var STOPS = ["or-mid", "or-low", "pct:1", "pct:1.5", "pct:2", "atr:1", "atr:1.5", "atr:2"];
+var TARGETS = ["1R", "1.5R", "2R", "3R"];
+var REPLAYS = ["1000", "5000", "10000", "20000", "50000"];
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+function el(id) { return document.getElementById(id); }
+function inr(x, paise) {   // Rs 2,00,000 and Rs 1,227.80, the Indian way
+  if (x == null || x === "" || isNaN(Number(x))) return "";
+  var n = Number(x), sign = n < 0 ? "-" : ""; n = Math.abs(n);
+  if (paise == null) paise = Math.abs(n - Math.round(n)) >= 0.005;
+  var s = paise ? n.toFixed(2) : String(Math.round(n)), parts = s.split("."), w = parts[0];
+  if (w.length > 3) { var tail = w.slice(-3), head = w.slice(0, -3), g = [];
+    while (head.length > 2) { g.unshift(head.slice(-2)); head = head.slice(0, -2); }
+    if (head) g.unshift(head); w = g.join(",") + "," + tail; }
+  return sign + "Rs " + w + (paise ? "." + parts[1] : "");
+}
+function num(x) { return (x == null || isNaN(Number(x))) ? "" : Number(x).toLocaleString("en-IN"); }
+function pct(x) { return (x == null || isNaN(Number(x))) ? "" : (100 * Number(x)).toFixed(1) + " %"; }
+function setupWords(a) { return arr(a).map(function (k) { return SETUPS[k] || String(k).replace(/_/g, " "); }).join(", "); }
+
+function sortBy(tableId, key) {
+  var cur = sortState[tableId] || {};
+  sortState[tableId] = {key: key, dir: (cur.key === key && cur.dir === "asc") ? "desc" : "asc"};
+  render(lastState);
+}
+function sortedRows(tableId, rows, cols) {
+  var st = sortState[tableId]; if (!st) return rows;
+  var col = cols.filter(function (c) { return c.key === st.key; })[0]; if (!col) return rows;
+  var out = rows.slice();
+  out.sort(function (a, b) {
+    var x = col.get(a), y = col.get(b);
+    var nx = Number(x), ny = Number(y), both = x !== "" && y !== "" && !isNaN(nx) && !isNaN(ny);
+    var r = both ? nx - ny : String(x == null ? "" : x).localeCompare(String(y == null ? "" : y));
+    return st.dir === "asc" ? r : -r;
+  });
+  return out;
+}
+function table(tableId, rows, cols) {
+  if (!rows.length) return "";
+  var st = sortState[tableId] || {};
+  var h = "<div class=\"scroll\"><table><thead><tr>" + cols.map(function (c) {
+    return "<th data-sort=\"" + esc(c.key) + "\" class=\"" + (c.num ? "num " : "") + (st.key === c.key ? "sorted" : "") +
+      "\" onclick=\"sortBy('" + tableId + "','" + esc(c.key) + "')\">" + esc(c.label) +
+      (st.key === c.key ? (st.dir === "asc" ? " &#9650;" : " &#9660;") : "") + "</th>"; }).join("") + "</tr></thead><tbody>";
+  sortedRows(tableId, rows, cols).forEach(function (r) {
+    h += "<tr>" + cols.map(function (c) {
+      var v = c.get(r); return "<td class=\"" + (c.num ? "num" : "") + "\">" + (c.fmt ? c.fmt(v) : esc(v)) + "</td>"; }).join("") + "</tr>";
+  });
+  return h + "</tbody></table></div>";
+}
+function kv(pairs) {
+  return "<div class=\"kv\">" + pairs.filter(function (p) { return p[1] !== "" && p[1] != null; })
+    .map(function (p) { return "<div>" + esc(p[0]) + "</div><div>" + esc(p[1]) + "</div>"; }).join("") + "</div>";
+}
+function g(o, k) { return (o && typeof o === "object") ? o[k] : undefined; }
+function list(x) { return Array.isArray(x) ? x.filter(function (r) { return r && typeof r === "object"; }) : []; }
+function arr(x) { return Array.isArray(x) ? x : (x == null || x === "" ? [] : [x]); }   // a lone value as a one-item list
+
+function detail(key, doc) {
+  if (!doc || typeof doc !== "object") return "";
+  var hits = list(doc.hits);
+  switch (key) {
+    case "watchlist": return watchDetail(doc);
+    case "entry": return kv([["Symbol", doc.symbol], ["Setup", setupWords([doc.setup])], ["Status", doc.status],
+        ["Time", doc.time], ["Price", inr(doc.price, true)], ["Level", inr(doc.level, true)],
+        ["Opening range", g(doc.opening_range, "low") != null ? inr(doc.opening_range.low, true) + " to " + inr(doc.opening_range.high, true) : ""],
+        ["Previous close", inr(doc.prev_close, true)], ["Price band", doc.band == null ? "" : doc.band + " %"],
+        ["Reason", doc.reason], ["Checked", doc.checked_at]]);
+    case "plan": return kv([["Symbol", doc.symbol], ["Entry", inr(doc.entry, true) + (doc.entry_time ? " at " + doc.entry_time : "")],
+        ["Stop", inr(doc.stop, true) + (doc.stop_label ? " (" + doc.stop_label + ")" : "")],
+        ["Target", inr(doc.target, true) + (doc.target_label ? " (" + doc.target_label + ")" : "")],
+        ["Risk a share", inr(doc.risk_per_share, true)], ["Reward : risk", doc.reward_risk], ["Flat by", doc.flat_by],
+        ["Stop detail", doc.stop_detail]]);
+    case "timemachine": var mc = doc.mc || {}; var h = "";
+      if (mc.p_target != null) h += "<div class=\"bar\"><span style=\"width:" + (100 * mc.p_target) + "%;background:var(--ok)\"></span>" +
+        "<span style=\"width:" + (100 * mc.p_stop) + "%;background:var(--bad)\"></span>" +
+        "<span style=\"width:" + (100 * (mc.p_neither || 0)) + "%;background:var(--warn)\"></span></div>";
+      return h + kv([["Target first", pct(mc.p_target)], ["Stop first", pct(mc.p_stop)], ["Neither by the flat-by", pct(mc.p_neither)],
+        ["Closes green", pct(mc.p_green)], ["Average R", mc.avg_R], ["Median close", inr(mc.median_close, true)],
+        ["5th to 95th pct close", mc.p5_close != null ? inr(mc.p5_close, true) + " to " + inr(mc.p95_close, true) : ""],
+        ["Replays", num(mc.replays)], ["Data", g(doc.data, "last_bar") ? "5-minute bars to " + doc.data.last_bar : ""]]) +
+        (arr(doc.verdict_notes).length ? "<p class=\"meta wrap\">" + arr(doc.verdict_notes).map(esc).join("<br>") + "</p>" : "");
+    case "orders": return table("od", list(doc.orders), [
+        {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+        {key:"qty", label:"Qty", num:true, get:function (r) { return r.lots || r.qty; }},
+        {key:"entry", label:"Entry", num:true, get:function (r) { return r.entry; }, fmt:function (v) { return inr(v, true); }},
+        {key:"order_type", label:"Type", get:function (r) { return r.order_type; }},
+        {key:"stop", label:"Stop", num:true, get:function (r) { return r.stop; }, fmt:function (v) { return inr(v, true); }},
+        {key:"target", label:"Target", num:true, get:function (r) { return r.target; }, fmt:function (v) { return inr(v, true); }},
+        {key:"value", label:"Value", num:true, get:function (r) { return r.value; }, fmt:function (v) { return inr(v); }},
+        {key:"max_loss", label:"Max loss", num:true, get:function (r) { return r.max_loss; }, fmt:function (v) { return inr(v, true); }},
+        {key:"bound_by", label:"Decided by", get:function (r) { return r.refusal ? "refused: " + r.refusal : r.bound_by; }}]);
+    case "risk": return table("rk", list(doc.results), [
+        {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+        {key:"verdict", label:"Verdict", get:function (r) { return r.verdict; }},
+        {key:"amount", label:"Amount", get:function (r) { return r.amount; }},
+        {key:"max_loss", label:"Max loss", num:true, get:function (r) { return r.max_loss; }, fmt:function (v) { return inr(v, true); }},
+        {key:"reward_risk", label:"Reward : risk", num:true, get:function (r) { return r.reward_risk; }},
+        {key:"reasons", label:"Why", get:function (r) { return arr(r.reasons).concat(arr(r.warnings)).join("; "); }}]) +
+        (arr(doc.warnings).length ? "<p class=\"meta wrap\">" + arr(doc.warnings).map(esc).join("<br>") + "</p>" : "");
+    case "broker": return table("bk", list(doc.orders), [
+        {key:"date", label:"Date", get:function (r) { return r.date; }},
+        {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+        {key:"side", label:"Side", get:function (r) { return r.side; }},
+        {key:"qty", label:"Qty", num:true, get:function (r) { return r.qty; }},
+        {key:"status", label:"Status", get:function (r) { return r.status; }},
+        {key:"max_loss", label:"Max loss", num:true, get:function (r) { return r.max_loss; }, fmt:function (v) { return inr(v, true); }}]);
+    case "portfolio": return kv([["Cash", inr(doc.cash)]]) + table("pf", list(doc.positions), [
+        {key:"ticker", label:"Symbol", get:function (r) { return r.ticker; }},
+        {key:"shares", label:"Shares", num:true, get:function (r) { return r.shares; }, fmt:num},
+        {key:"cost", label:"Cost", num:true, get:function (r) { return list(r.lots).reduce(function (s, l) { return s + (Number(l.cost) || 0); }, 0); }, fmt:function (v) { return inr(v, true); }},
+        {key:"lots", label:"Lots", num:true, get:function (r) { return list(r.lots).length; }}]);
+    case "prices": var ps = doc.prices && typeof doc.prices === "object" ? Object.keys(doc.prices).map(function (s) {
+        var d = g(doc.detail, s) || {}; return {symbol:s, price:doc.prices[s], prev:d.prev_close, time:d.time, fetched:d.fetched}; }) : [];
+      return table("px", ps, [
+        {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+        {key:"price", label:"Price", num:true, get:function (r) { return r.price; }, fmt:function (v) { return inr(v, true); }},
+        {key:"prev", label:"Prev close", num:true, get:function (r) { return r.prev; }, fmt:function (v) { return inr(v, true); }},
+        {key:"move", label:"Move", num:true, get:function (r) { return (r.prev && r.price) ? ((r.price / r.prev - 1) * 100).toFixed(2) : ""; }, fmt:function (v) { return v === "" ? "" : v + " %"; }},
+        {key:"time", label:"Quote time", get:function (r) { return r.time; }},
+        {key:"fetched", label:"Fetched (UTC)", get:function (r) { return r.fetched; }}]);
+    case "alerts": return table("al", list(doc.rules), [
+        {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+        {key:"type", label:"Type", get:function (r) { return String(r.type || "").replace(/_/g, " "); }},
+        {key:"price", label:"Level", get:function (r) { return r.price != null ? inr(r.price, true) : (r.at || (r.pct != null ? r.pct + " %" : "")); }},
+        {key:"note", label:"Note", get:function (r) { return r.note || r.label; }}]);
+    case "config": return kv([["Paper", doc.paper === false ? "OFF (live)" : "on"], ["Broker", doc.broker], ["Budget", inr(doc.budget)],
+        ["Cash buffer", doc.cash_buffer_pct != null ? doc.cash_buffer_pct + " %" : ""], ["Max loss per trade", inr(doc.max_loss_per_trade_inr)],
+        ["Daily loss limit", inr(doc.max_daily_loss_inr)], ["Trades a day", doc.max_trades_per_day], ["Orders a day", doc.max_orders_per_day],
+        ["Max order", inr(doc.max_order_inr)], ["Position cap", doc.max_position_pct != null ? doc.max_position_pct + " %" : ""],
+        ["Min reward : risk", doc.min_reward_risk], ["Entries", (doc.no_entries_before || "") + " to " + (doc.no_entries_after || "")],
+        ["Flat by", doc.flat_by], ["MIS leverage", doc.mis_leverage != null ? doc.mis_leverage + "x" : ""],
+        ["F&O allowed", doc.allow_fno ? "yes" : "no"], ["Blocked", arr(doc.blocked).join(", ")]]);
+  }
+  return "";
+}
+
+
+function watchRows(doc) {
+  return list(doc.hits).filter(function (r) {
+    if (wlSetup && arr(r.setups).indexOf(wlSetup) < 0) return false;
+    return !wlText || String(r.symbol || "").toUpperCase().indexOf(wlText.toUpperCase()) >= 0;
+  });
+}
+function watchTable(doc) {
+  var rows = watchRows(doc);
+  if (!rows.length) return "<p class=\"meta\">No symbol matches the filter.</p>";
+  if (doc.mode === "orb") return table("wl", rows, [
+    {key:"at", label:"Broke at", get:function (r) { return r.at; }},
+    {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+    {key:"price", label:"Close", num:true, get:function (r) { return r.price; }, fmt:function (v) { return inr(v, true); }},
+    {key:"or_low", label:"Range low", num:true, get:function (r) { return r.or_low; }, fmt:function (v) { return inr(v, true); }},
+    {key:"or_high", label:"Range high", num:true, get:function (r) { return r.or_high; }, fmt:function (v) { return inr(v, true); }},
+    {key:"pct_over", label:"% over", num:true, get:function (r) { return r.pct_over; }},
+    {key:"band", label:"Band %", num:true, get:function (r) { return r.band == null ? "" : r.band; }},
+    {key:"fno_ban", label:"F&O ban", get:function (r) { return r.fno_ban ? "yes" : ""; }}]);
+  return table("wl", rows, [
+    {key:"symbol", label:"Symbol", get:function (r) { return r.symbol; }},
+    {key:"setups", label:"Matched", get:function (r) { return setupWords(r.setups); }},
+    {key:"price", label:"Close", num:true, get:function (r) { return r.price; }, fmt:function (v) { return inr(v, true); }},
+    {key:"rsi", label:"RSI 14", num:true, get:function (r) { return r.rsi; }},
+    {key:"volume", label:"Volume", num:true, get:function (r) { return r.volume; }, fmt:num},
+    {key:"turnover", label:"Traded (Rs cr)", num:true, get:function (r) { return (r.price && r.volume) ? (r.price * r.volume / 1e7).toFixed(1) : ""; }}]);
+}
+function watchDetail(doc) {
+  var hits = list(doc.hits), tally = {}, keys = [];
+  hits.forEach(function (r) { arr(r.setups).forEach(function (s) { if (!(s in tally)) { tally[s] = 0; keys.push(s); } tally[s] += 1; }); });
+  keys.sort(function (a, b) { return tally[b] - tally[a]; });
+  if (!hits.length) return "";
+  return "<div class=\"tiles\">" + keys.map(function (k) {
+    return "<div class=\"tile" + (wlSetup === k ? " on" : "") + "\" data-k=\"" + esc(k) + "\" onclick=\"setSetup(this.dataset.k)\">" +
+      "<b>" + esc(num(tally[k])) + "</b><span>" + esc(SETUPS[k] || String(k).replace(/_/g, " ")) + "</span></div>"; }).join("") + "</div>" +
+    "<div class=\"filter\"><input type=\"text\" id=\"wl-filter\" placeholder=\"filter symbol\" value=\"" + esc(wlText) +
+    "\" oninput=\"setFilter(this.value)\" autocomplete=\"off\"></div>" +
+    "<div id=\"wl-table\">" + watchTable(doc) + "</div>";
+}
+function setSetup(k) { wlSetup = (wlSetup === k) ? "" : k; render(lastState); }
+function setFilter(v) {   // only the table is redrawn, so the box keeps focus and its caret
+  wlText = v;
+  var box = el("wl-table"), f = lastState && lastState.files.watchlist;
+  if (box && f && f.doc) box.innerHTML = watchTable(f.doc);
+}
+
+function stateOf(f) { return !f.exists ? "none" : f.error ? "err" : f.stale ? "stale" : "ok"; }
+function shortLine(s) { var t = String(s || ""); var i = t.search(/[.:] /); if (i > 20 && i < 80) t = t.slice(0, i); return t.length > 90 ? t.slice(0, 87) + "..." : t; }
+
+function renderSteps(state) {
+  el("steps").innerHTML = STEPS.map(function (st, i) {
+    var f = state.files[st[1]], s = stateOf(f);
+    var line = s === "none" ? "not yet" : s === "err" ? "unreadable" : s === "stale" ? "from " + f.date : shortLine(f.summary);
+    return "<div class=\"step " + s + "\" onclick=\"el('card-" + st[1] + "').scrollIntoView({behavior:'smooth'})\">" +
+      "<div class=\"stepnum\">" + (i + 1) + "</div><b>" + esc(st[0]) + "</b><small>" + esc(line) + "</small></div>";
+  }).join("");
+}
+
+function render(state) {
+  if (!state) return;
+  lastState = state;
+  var mode = el("mode");
+  if (state.paper === null || state.paper === undefined) { mode.className = "badge none"; mode.textContent = "no config yet"; }
+  else if (state.paper) { mode.className = "badge paper"; mode.textContent = "PAPER"; }
+  else { mode.className = "badge live"; mode.textContent = "LIVE TRADING"; }
+  el("dir").textContent = state.trader_dir + "  (today " + state.today + ")" + (state.warning ? "  WARNING: " + state.warning : "");
+  renderSteps(state);
+  var hadFocus = document.activeElement && document.activeElement.id === "wl-filter", caret = hadFocus ? document.activeElement.selectionStart : 0;
+  var cards = "";
+  state.order.forEach(function (k) {
+    var f = state.files[k]; var s = stateOf(f);
+    cards += "<div class=\"card " + s + "\" id=\"card-" + k + "\"><h2>" + esc(TITLES[k] || k) +
+      (s === "stale" ? "<span class=\"badge stale\">stale: " + esc(f.date) + "</span>" : "") +
+      (s === "err" ? "<span class=\"badge err\">unreadable</span>" : "") +
+      (s === "none" ? "<span class=\"badge none\">not written yet</span>" : "") +
+      (s === "ok" && f.date ? "<span class=\"badge ok\">today</span>" : "") + "</h2>" +
+      "<div class=\"meta\">trader/" + esc(f.path) + (f.updated ? " &middot; written " + esc(f.updated) : "") + "</div>" +
+      "<div class=\"summary " + s + "\">" + esc(f.summary) + "</div>" +
+      (f.doc ? detail(k, f.doc) : "") +
+      (f.doc ? "<details" + (openRaw[k] ? " open" : "") + " ontoggle=\"openRaw['" + k + "']=this.open\"><summary>raw JSON</summary><pre>" +
+        esc(JSON.stringify(f.doc, null, 1)) + "</pre></details>" : "") + "</div>";
+  });
+  el("cards").innerHTML = cards;
+  if (hadFocus && el("wl-filter")) { var b = el("wl-filter"); b.focus(); try { b.setSelectionRange(caret, caret); } catch (e) {} }
+  prefill(state);
+}
+
+// ---------------------------------------------------------------- the Run panel (built once)
+
+function symList(v) { return String(v || "").toUpperCase().split(/[,\s]+/).filter(function (x) { return x; }); }
+function valueOf(c, p) {
+  var inp = inputs[c.id][p.name];
+  if (p.kind === "flag") return inp.checked;
+  return String(inp.value).trim();
+}
+function lineFor(c) {   // the command line this button will run, mirrored from the server's rules for display only
+  var parts = [c.command];
+  c.params.forEach(function (p) {
+    var v = valueOf(c, p);
+    if (p.kind === "flag") { if (v && p.flag) { parts.push(p.flag); if (p.value) parts.push(p.value); } return; }
+    if (v === "" && p.default != null) v = String(p.default);
+    if (v === "") return;
+    if (p.kind === "symbols") { var l = symList(v); if (!l.length) return;
+      if (p.flag) parts.push(p.flag); parts.push(p.join ? l.join(",") : l.join(" ")); return; }
+    if (p.kind === "symbol") v = v.toUpperCase();
+    if (p.flag) parts.push(p.flag);
+    parts.push(v);
+  });
+  return parts.concat(c.always || []).join(" ");
+}
+function makeInput(c, p) {
+  var inp;
+  if (p.kind === "flag") { inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = !!p.default; }
+  else if (p.kind === "choice" || p.kind === "stop_rule" || p.kind === "target_rule" || (p.kind === "int" && p.name === "replays")) {
+    inp = document.createElement("select");
+    var opts = p.kind === "choice" ? p.choices : p.kind === "stop_rule" ? STOPS : p.kind === "target_rule" ? TARGETS : REPLAYS;
+    opts.forEach(function (o) { var op = document.createElement("option"); op.value = o; op.textContent = o; inp.appendChild(op); });
+    inp.value = String(p.default);
+  } else {
+    inp = document.createElement("input"); inp.type = "text"; inp.autocomplete = "off";
+    inp.placeholder = p.kind === "hhmm" ? "HH:MM" : p.kind === "symbol" ? "SYMBOL" : p.kind === "symbols" ? "A, B" :
+      p.kind === "int" ? (p.default != null ? String(p.default) : "any") : p.kind === "price" ? "price" : "";
+    if (p.kind === "int" && p.default != null) inp.value = String(p.default);
+  }
+  inp.title = p.label;
+  var touch = function () { inp.dataset.touched = "1"; el("line-" + c.id).textContent = lineFor(c); };
+  inp.addEventListener("input", touch); inp.addEventListener("change", touch);
+  return inp;
+}
+function buildRunPanel(list_) {
+  commands = list_; inputs = {};
+  var host = el("runpanel"); host.innerHTML = "";
+  var group = null;
+  commands.forEach(function (c) {
+    if (c.group !== group) { group = c.group; var h = document.createElement("h3"); h.textContent = group; host.appendChild(h); }
+    var box = document.createElement("div"); box.className = "cmd";
+    var row = document.createElement("div"); row.className = "row";
+    var btn = document.createElement("button"); btn.className = "runbtn"; btn.textContent = c.label; btn.disabled = busy;
+    btn.title = "Run: " + c.about; btn.addEventListener("click", function () { runCmd(c); });
+    row.appendChild(btn); inputs[c.id] = {};
+    c.params.forEach(function (p) {
+      var lab = document.createElement("label"); if (p.kind === "flag") lab.className = "chk";
+      var t = document.createElement("span"); t.textContent = p.label; var inp = makeInput(c, p);
+      inputs[c.id][p.name] = inp;
+      if (p.kind === "flag") { lab.appendChild(inp); lab.appendChild(t); } else { lab.appendChild(t); lab.appendChild(inp); }
+      row.appendChild(lab);
+    });
+    box.appendChild(row);
+    var about = document.createElement("div"); about.className = "about"; about.textContent = c.about; box.appendChild(about);
+    var line = document.createElement("code"); line.id = "line-" + c.id; line.textContent = lineFor(c); box.appendChild(line);
+    host.appendChild(box);
+  });
+  if (lastState) prefill(lastState);
+}
+function setUntouched(cid, name, value) {   // never overwrite what the user typed
+  var inp = inputs[cid] && inputs[cid][name];
+  if (!inp || inp.dataset.touched || !value || inp.value === value) return;
+  inp.value = value;
+  var c = commands.filter(function (x) { return x.id === cid; })[0];
+  if (c) el("line-" + cid).textContent = lineFor(c);
+}
+function prefill(state) {
+  var hits = list(g(state.files.watchlist.doc, "hits")), plan = state.files.plan.doc;
+  if (hits.length && hits[0].symbol) setUntouched("entry.check", "symbol", String(hits[0].symbol));
+  if (plan && plan.symbol) setUntouched("alerts.quote", "symbols", String(plan.symbol));
+}
+function setBusy(b) {
+  busy = b;
+  Array.prototype.forEach.call(document.querySelectorAll(".runbtn"), function (x) { x.disabled = b; });
+}
+
+// ---------------------------------------------------------------- jobs and the console
+
+function post(path, payload) {
+  return fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Dashboard-Token": TOKEN},
+    body: JSON.stringify(payload || {})}).then(function (r) { return r.text().then(function (t) {
+      var d; try { d = JSON.parse(t); } catch (e) { d = {error: t.trim()}; }
+      return {status: r.status, doc: d}; }); });
+}
+function runCmd(c) {
+  var params = {};
+  c.params.forEach(function (p) {
+    var v = valueOf(c, p);
+    if (p.kind === "flag") params[p.name] = v; else if (v !== "") params[p.name] = v;
+  });
+  setBusy(true);
+  post("/api/run", {id: c.id, params: params}).then(function (r) {
+    if (r.status === 200 || r.status === 409) { followJob(r.doc.job.id, true); if (r.status === 409) showNote("another job is running: showing it"); }
+    else {
+      setBusy(false); cur = {id: null, next: 0, lines: [], pinned: false, startedAt: null}; clearTimeout(jobTimer);
+      setChip("refused", "not started"); el("ccmd").textContent = lineFor(c); el("celapsed").textContent = ""; el("stopbtn").hidden = true;
+      el("cout").textContent = r.status === 403 ? "The page's token was refused: reload the page." : (r.doc.error || "refused");
+    }
+  }).catch(function () { setBusy(false); showNote("dashboard server not answering"); });
+}
+function foldConsole() {
+  var c = document.querySelector(".console"); c.classList.toggle("folded");
+  el("foldbtn").textContent = c.classList.contains("folded") ? "show" : "hide";
+}
+function showNote(t) { el("cout").textContent = t + "\n" + el("cout").textContent; }
+function stopJob() {
+  if (!cur.id) return;
+  post("/api/jobs/" + cur.id + "/stop").then(function (r) {
+    if (r.status !== 200) showNote("stop refused: " + (r.doc.error || r.status));
+    tickJob();
+  }).catch(function () { showNote("dashboard server not answering"); });
+}
+function setChip(cls, text) { var c = el("chip"); c.className = "chip " + cls; c.textContent = text; }
+function followJob(id, pinned) {
+  cur = {id: id, next: 0, lines: [], pinned: !!pinned, startedAt: null};
+  el("cout").textContent = ""; follow = true; clearTimeout(jobTimer); tickJob();
+}
+function stamp(s) { var t = Date.parse(String(s || "").replace(" IST", "").replace(" ", "T") + "+05:30"); return isNaN(t) ? null : t; }
+function paintJob(j) {
+  var cls = j.status === "timed out" ? "timedout" : j.status;
+  setChip(cls, j.status);
+  el("ccmd").textContent = "python3 ... " + arr(j.argv).join(" ") + "   [" + j.label + "]";
+  var a = stamp(j.started), b = j.ended ? stamp(j.ended) : Date.now();
+  el("celapsed").textContent = a && b ? Math.max(0, Math.round((b - a) / 1000)) + " s" : "";
+  el("stopbtn").hidden = j.status !== "running";
+}
+function appendLines(data) {
+  var box = el("cout");
+  if (data.dropped && data.lines.length && data.lines[0] === MARK) { cur.lines = data.lines.slice(); box.textContent = cur.lines.join("\n"); }
+  else if (data.lines.length) { cur.lines = cur.lines.concat(data.lines); box.textContent += (box.textContent ? "\n" : "") + data.lines.join("\n"); }
+  cur.next = data.next;
+  if (follow) box.scrollTop = box.scrollHeight;
+}
+function tickJob() {
+  clearTimeout(jobTimer);
+  var id = cur.id; if (!id) return;
+  fetch("/api/jobs/" + id + "?from=" + cur.next).then(function (r) { return r.json(); }).then(function (data) {
+    if (cur.id !== id || data.error) return;
+    appendLines(data); paintJob(data);
+    if (data.status === "running") { setBusy(true); jobTimer = setTimeout(tickJob, 1000); }
+    else { setBusy(false); pollJobs(); pollState(); }
+  }).catch(function () { if (cur.id === id) jobTimer = setTimeout(tickJob, 2000); });
+}
+function renderHistory(jobs) {
+  var h = el("hist"); h.innerHTML = "";
+  if (!jobs.length) { h.textContent = "none yet"; return; }
+  jobs.forEach(function (j) {
+    var b = document.createElement("button"); b.className = "ghost" + (j.id === cur.id ? " cur" : "");
+    b.textContent = j.label + " (" + j.status + ", " + j.started.slice(11, 19) + ")";
+    b.addEventListener("click", function () { followJob(j.id, true); });
+    h.appendChild(b);
+  });
+}
+function pollJobs() {
+  return fetch("/api/jobs").then(function (r) { return r.json(); }).then(function (d) {
+    setBusy(!!d.running);
+    if (d.running && cur.id !== d.running.id && !cur.pinned) followJob(d.running.id, false);
+    else if (!cur.id && d.jobs.length) followJob(d.jobs[0].id, false);
+    renderHistory(d.jobs);
+  }).catch(function () {});
+}
+
+el("cout").addEventListener("scroll", function () {
+  var b = el("cout"); follow = (b.scrollHeight - b.scrollTop - b.clientHeight) < 24;   // scrolled up: stop following
+});
+
+// ---------------------------------------------------------------- polling
+
+function pollState() {
+  return fetch("/api/state").then(function (r) { return r.text(); }).then(function (body) {
+    var state = JSON.parse(body);
+    el("dot").className = "dot up"; el("statustext").textContent = "polling every " + (POLL_MS / 1000) + " s";
+    el("status").className = "meta"; el("polltime").textContent = "last poll " + String(state.as_of).slice(11);
+    var same = lastBody !== null && body.replace(/"as_of": "[^"]*"/, "") === lastBody.replace(/"as_of": "[^"]*"/, "");
+    lastBody = body;
+    if (!same) render(state);
+  }).catch(function () {
+    el("dot").className = "dot down"; el("status").className = "meta down";
+    el("statustext").textContent = "server stopped: restart python3 tools/dashboard.py";
+  });
+}
+function poll() { pollState().then(pollJobs).then(function () { setTimeout(poll, POLL_MS); }); }
+
+fetch("/api/commands").then(function (r) { return r.json(); }).then(function (d) { buildRunPanel(arr(d.commands)); })
+  .catch(function () { el("runpanel").textContent = "could not load the commands"; });
+poll();
+</script>
+</body>
+</html>
